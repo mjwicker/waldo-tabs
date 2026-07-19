@@ -309,17 +309,35 @@ function planThisTurn(userText) {
 
 /**
  * Whether a must_run tool may auto-execute without the Allow/Skip card.
- * Read tools (approval_required false) auto-run; act tools stay approval-gated.
+ * Delegates to result bus approval matrix (T-TABS-AR-6); falls back if unloaded.
  * @param {string} toolId
  * @returns {boolean}
  */
 function canAutoRunMustTool(toolId) {
+  if (typeof canSoftAutoRun === 'function') return canSoftAutoRun(toolId);
+  if (typeof requiresApproval === 'function') return !requiresApproval(toolId);
   if (typeof getTool === 'function') {
     const def = getTool(toolId);
     if (def) return !def.approval_required && def.side_effect === 'read';
   }
-  // Safe default when registry not loaded: only known read tool
   return toolId === 'read_content' || toolId === 'list_interactive';
+}
+
+/**
+ * Project a tool result: full/capped text for model history, short note for UI.
+ * @param {string} toolId
+ * @param {object|string} raw
+ * @returns {{ modelMessage: string, userVisible: string|null }}
+ */
+function projectToolResult(toolId, raw) {
+  if (typeof dispatchToolResult === 'function') {
+    return dispatchToolResult(toolId, raw);
+  }
+  // Fallback if result_bus not loaded
+  const observation =
+    (raw && typeof raw === 'object' && (raw.observation || (raw.error ? `Error: ${raw.error}` : null))) ||
+    (typeof raw === 'string' ? raw : 'Done.');
+  return { modelMessage: String(observation), userVisible: `↳ ${observation}` };
 }
 
 /**
@@ -362,12 +380,9 @@ async function runMustRunTools(mustRun, actionCount) {
       actionResult = { error: err.message || String(err) };
     }
 
-    const observation =
-      (actionResult && actionResult.observation) ||
-      (actionResult && actionResult.error
-        ? `Error: ${actionResult.error}`
-        : 'Done.');
-    addNote(`↳ ${observation}`);
+    // Result bus: model gets full/capped obs; user gets short system note (T-TABS-AR-6)
+    const projected = projectToolResult(toolId, actionResult);
+    if (projected.userVisible) addNote(projected.userVisible);
 
     history.push({
       role: 'assistant',
@@ -375,7 +390,7 @@ async function runMustRunTools(mustRun, actionCount) {
     });
     history.push({
       role: 'user',
-      content: `Tool result: ${observation}`,
+      content: `Tool result: ${projected.modelMessage}`,
     });
   }
   return count;
@@ -467,10 +482,14 @@ async function sendMessage() {
       const prose = assistantText.replace(/```json[\s\S]*?```/, '').trim();
       if (prose) addMsg('assistant', prose);
 
-      // Read tools (no approval) may soft-auto-run; act keeps Allow/Skip card
+      // Approval matrix (T-TABS-AR-6): read soft-auto; act keeps Allow/Skip card
       let approved = true;
-      const def = typeof getTool === 'function' ? getTool(toolCall.tool) : null;
-      const needsApproval = def ? !!def.approval_required : true;
+      const needsApproval =
+        typeof requiresApproval === 'function'
+          ? requiresApproval(toolCall.tool)
+          : (typeof getTool === 'function' && getTool(toolCall.tool)
+            ? !!getTool(toolCall.tool).approval_required
+            : true);
       if (needsApproval) {
         approved = await showApprovalCard(toolCall);
       }
@@ -492,15 +511,16 @@ async function sendMessage() {
         args: toolCall.args || {}
       });
 
-      const observation = actionResult.observation || (actionResult.error ? `Error: ${actionResult.error}` : 'Done.');
-      addNote(`↳ ${observation}`);
+      // Result bus: model full/capped; user short note — never dump full text as bubble
+      const projected = projectToolResult(toolCall.tool, actionResult);
+      if (projected.userVisible) addNote(projected.userVisible);
 
-      // Feed observation back into history and loop
+      // Feed model projection into history and loop
       history.push({
         role: 'assistant',
         content: assistantText || `[called ${toolCall.tool}]`,
       });
-      history.push({ role: 'user', content: `Tool result: ${observation}` });
+      history.push({ role: 'user', content: `Tool result: ${projected.modelMessage}` });
 
       // Re-show thinking for next iteration
       const t2 = addThinking();
