@@ -423,10 +423,14 @@ function shouldDiscard(tab, settings) {
 }
 
 function defaultSettings() {
+  // agent_default from lib/model_presets.js / models/presets.json (T-TABS-PRESET-1)
+  const agentModel =
+    (typeof agentDefaultModel === 'function' && agentDefaultModel()) ||
+    'qwen/qwen3-32b';
   return {
     apiEndpoint: '',
     apiKey: '',
-    model: 'gpt-4o-mini',
+    model: agentModel,
     idleMinutes: 30,
     autoOptimize: false
   };

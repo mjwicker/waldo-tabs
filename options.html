@@ -184,6 +184,31 @@
 
     <!-- ── Featured providers ── -->
     <div class="section">
+      <div class="section-title">🎯 Model presets</div>
+      <div class="provider-card expanded" id="card-presets">
+        <div class="behaviour-card-body" style="padding: 14px 16px;">
+          <div class="form-row">
+            <label>Preset</label>
+            <select id="modelPreset">
+              <option value="">— custom / none —</option>
+              <option value="agent_default">Agent default</option>
+              <option value="vision_agent">Vision agent</option>
+              <option value="cheap_summary">Cheap summary</option>
+              <option value="local_ollama">Local Ollama</option>
+            </select>
+          </div>
+          <p class="page-header-note" id="presetNotes">
+            Apply a curated role, then tweak the model id on the provider card if needed.
+            Presets live in <code>models/presets.json</code> (re-audit monthly).
+          </p>
+          <div class="btn-row">
+            <button class="btn primary" type="button" id="applyPresetBtn">Apply preset</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
       <div class="section-title">⚡ Quick Start</div>
 
       <!-- OpenRouter -->
@@ -204,11 +229,11 @@
           </div>
           <div class="form-row">
             <label>Model</label>
-            <input type="text" id="model-openrouter" value="meta-llama/llama-3.1-8b-instruct">
+            <input type="text" id="model-openrouter" value="qwen/qwen3-32b">
           </div>
           <p class="page-header-note">
             Get a key at <a href="https://openrouter.ai/keys" target="_blank">openrouter.ai/keys</a>.
-            Free-tier models available.
+            Free-tier models available. Default is the <code>agent_default</code> preset (see Model presets below); free-text always overrides.
           </p>
           <div class="btn-row">
             <button class="btn primary" data-action="select" data-provider="openrouter">Use OpenRouter</button>
@@ -441,6 +466,7 @@
     <div id="globalStatus"></div>
   </div>
   <script src="lib/observability.js"></script>
+  <script src="lib/model_presets.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

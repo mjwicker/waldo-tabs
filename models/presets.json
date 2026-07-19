@@ -1,0 +1,26 @@
+{
+  "agent_default": {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-32b",
+    "notes": "Default agent model for tool-use / sidebar automation. If geo or key blocks this id, use cheap_summary or set a custom OpenRouter model id."
+  },
+  "vision_agent": {
+    "provider": "openrouter",
+    "model": "google/gemini-2.0-flash-001",
+    "notes": "Multimodal agent — page screenshots + text. Prefer when inspect_tab_screenshot is in catalog."
+  },
+  "cheap_summary": {
+    "provider": "openrouter",
+    "model": "google/gemini-2.0-flash-001",
+    "notes": "Low-cost summarization / hibernate summaries."
+  },
+  "local_ollama": {
+    "provider": "ollama",
+    "model": "llama3.2",
+    "notes": "Local Ollama default when offline / privacy-first."
+  },
+  "_meta": {
+    "refresh": "Re-audit OpenRouter agent models monthly; keep agent_default tool-use capable.",
+    "fallback_openrouter": "openai/gpt-4o-mini"
+  }
+}

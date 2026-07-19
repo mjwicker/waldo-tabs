@@ -61,6 +61,53 @@ document.querySelectorAll('.card-header').forEach(header => {
   });
 });
 
+// ─── Model presets (T-TABS-PRESET-1) ──────────────────────────────────────────
+
+function updatePresetNotes(role) {
+  const notesEl = document.getElementById('presetNotes');
+  if (!notesEl) return;
+  const preset = typeof getPreset === 'function' ? getPreset(role) : null;
+  if (preset?.notes) {
+    notesEl.textContent = preset.notes;
+  } else {
+    notesEl.textContent =
+      'Apply a curated role, then tweak the model id on the provider card if needed. Presets live in models/presets.json (re-audit monthly).';
+  }
+}
+
+async function applySelectedPreset() {
+  const sel = document.getElementById('modelPreset');
+  const role = sel?.value || '';
+  if (!role) {
+    setGlobal('Pick a preset first.', 'err');
+    return;
+  }
+  const preset = typeof getPreset === 'function' ? getPreset(role) : null;
+  if (!preset) {
+    setGlobal(`Unknown preset: ${role}`, 'err');
+    return;
+  }
+  updatePresetNotes(role);
+
+  const providerId = preset.provider;
+  // Fill form fields so selectProvider reads the right model
+  if (providerId === 'ollama') {
+    const radio = document.querySelector(
+      `input[name="ollamaModel"][value="${CSS.escape(preset.model)}"]`
+    );
+    if (radio) radio.checked = true;
+  } else if (providerId === 'google') {
+    const m = document.getElementById('model-google');
+    if (m) m.value = preset.model;
+  } else {
+    const modelInput = document.getElementById(`model-${providerId}`);
+    if (modelInput) modelInput.value = preset.model;
+  }
+
+  await selectProvider(providerId);
+  setGlobal(`✅ Applied preset “${role}” → ${providerId} / ${preset.model}`, 'ok');
+}
+
 // ─── Load saved settings ──────────────────────────────────────────────────────
 
 async function loadSettings() {
@@ -116,7 +163,31 @@ async function loadSettings() {
 
   // Ollama auto-detect
   await detectOllama();
+
+  // Preset UI: highlight matching role if current settings match a known preset
+  const presetSel = document.getElementById('modelPreset');
+  if (presetSel && typeof allPresetRoles === 'function') {
+    const match = allPresetRoles().find((role) => {
+      const pr = getPreset(role);
+      return pr && pr.provider === p && pr.model === currentSettings.model;
+    });
+    if (match) {
+      presetSel.value = match;
+      updatePresetNotes(match);
+    }
+  }
 }
+
+// Wire preset controls once DOM is ready
+document.getElementById('applyPresetBtn')?.addEventListener('click', () => {
+  applySelectedPreset().catch((err) => {
+    logger.error('applySelectedPreset failed', err);
+    setGlobal(`❌ Preset apply failed: ${err.message}`, 'err');
+  });
+});
+document.getElementById('modelPreset')?.addEventListener('change', (e) => {
+  updatePresetNotes(e.target.value);
+});
 
 // ─── Save a provider as active ────────────────────────────────────────────────
 
