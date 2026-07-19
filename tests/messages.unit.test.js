@@ -146,3 +146,66 @@ test('testOllamaModel returns { ok } shape even when Ollama is unreachable', asy
   assert.strictEqual(resp.ok, false, 'ok=false when fetch rejects');
   assert.ok(typeof resp.error === 'string', 'resp.error must be a string when ok=false');
 });
+
+// ── getModelProfile / refreshOpenRouterModels — T-TABS-AR-2 ───────────────────
+
+test('getModelProfile returns conservative profile for missing model', async () => {
+  const { browser } = installBrowserMock({
+    local: { settings: { _provider: 'ollama', model: '', apiEndpoint: 'http://localhost:11434' } }
+  });
+  loadBackground({ browser });
+  await new Promise(r => setTimeout(r, 0));
+
+  const resp = await sendMessage(browser, { action: 'getModelProfile' });
+  assert.ok(resp && resp.profile, 'must return { profile }');
+  // Profile objects are built inside the vm realm — compare via JSON, not deepStrictEqual
+  const mods = Array.from(resp.profile.input_modalities || []);
+  assert.deepEqual(mods, ['text']);
+  assert.equal(!!resp.profile.native_tools, false);
+});
+
+test('getModelProfile uses message.settings override when provided', async () => {
+  const { browser } = installBrowserMock({
+    local: { settings: { _provider: 'ollama', model: 'llama3.2' } }
+  });
+  loadBackground({ browser });
+  await new Promise(r => setTimeout(r, 0));
+
+  const resp = await sendMessage(browser, {
+    action: 'getModelProfile',
+    settings: { _provider: 'openrouter', model: 'meta/muse-spark-1.1' }
+  });
+  const mods = Array.from(resp.profile.input_modalities || []);
+  assert.ok(mods.includes('image'));
+  assert.equal(String(resp.profile.model_id), 'meta/muse-spark-1.1');
+});
+
+test('refreshOpenRouterModels soft-fails when fetch rejects', async () => {
+  const { browser } = installBrowserMock();
+  loadBackground({ browser }); // default fetch rejects
+  await new Promise(r => setTimeout(r, 0));
+
+  const resp = await sendMessage(browser, { action: 'refreshOpenRouterModels' });
+  assert.ok(resp !== undefined);
+  // success false or success true with empty prior cache — either is fine; must not throw
+  assert.ok('success' in resp);
+});
+
+test('saveSettings with openrouter provider still succeeds when models fetch fails', async () => {
+  const { browser } = installBrowserMock();
+  loadBackground({ browser }); // fetch rejects
+  await new Promise(r => setTimeout(r, 0));
+
+  const saveResp = await sendMessage(browser, {
+    action: 'saveSettings',
+    settings: {
+      _provider: 'openrouter',
+      apiEndpoint: 'https://openrouter.ai/api',
+      apiKey: 'sk-or-test',
+      model: 'qwen/qwen3-32b',
+      idleMinutes: 30,
+      autoOptimize: false
+    }
+  });
+  assert.equal(saveResp.success, true);
+});

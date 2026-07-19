@@ -106,7 +106,66 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
 
   if (message.action === 'saveSettings') {
     await browser.storage.local.set({ settings: message.settings });
+    // Best-effort OpenRouter /models cache refresh (T-TABS-AR-2). Never blocks
+    // or fails the save when the network is down.
+    if (
+      message.settings &&
+      message.settings._provider === 'openrouter' &&
+      typeof refreshOpenRouterModelsCache === 'function'
+    ) {
+      try {
+        await refreshOpenRouterModelsCache();
+      } catch (err) {
+        logger.warn('saveSettings: OpenRouter models cache refresh failed', err);
+      }
+    }
     return { success: true };
+  }
+
+  // ── ModelProfile — modalities / tools flags for agent catalog (T-TABS-AR-2) ─
+  if (message.action === 'getModelProfile') {
+    try {
+      const settingsData = await browser.storage.local.get('settings');
+      const settings =
+        (message.settings && typeof message.settings === 'object'
+          ? message.settings
+          : null) ||
+        settingsData.settings ||
+        defaultSettings();
+      const profile =
+        typeof resolveModelProfileAsync === 'function'
+          ? await resolveModelProfileAsync(settings)
+          : typeof resolveModelProfile === 'function'
+            ? resolveModelProfile(settings)
+            : null;
+      return { profile };
+    } catch (err) {
+      logger.warn('getModelProfile failed', err);
+      return { error: err.message || String(err) };
+    }
+  }
+
+  if (message.action === 'refreshOpenRouterModels') {
+    try {
+      if (typeof refreshOpenRouterModelsCache !== 'function') {
+        return { success: false, error: 'model_profile not loaded' };
+      }
+      const cache = await refreshOpenRouterModelsCache();
+      const count =
+        cache && cache.byId
+          ? Object.keys(cache.byId).length
+          : cache && Array.isArray(cache.list)
+            ? cache.list.length
+            : 0;
+      return {
+        success: !!cache,
+        fetchedAt: cache && cache.fetchedAt,
+        modelCount: count,
+      };
+    } catch (err) {
+      logger.warn('refreshOpenRouterModels failed', err);
+      return { success: false, error: err.message || String(err) };
+    }
   }
 
   // v0.2.0: return persisted cache for popup to reconstruct state

@@ -31,7 +31,12 @@
     }
   },
   "background": {
-    "scripts": ["lib/observability.js", "lib/model_presets.js", "background.js"]
+    "scripts": [
+      "lib/observability.js",
+      "lib/model_presets.js",
+      "lib/model_profile.js",
+      "background.js"
+    ]
   },
   "action": {
     "default_popup": "popup.html",

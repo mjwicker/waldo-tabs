@@ -18,10 +18,14 @@ const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..', '..');
 const OBS_PATH = path.join(ROOT, 'lib', 'observability.js');
+const PRESETS_PATH = path.join(ROOT, 'lib', 'model_presets.js');
+const PROFILE_PATH = path.join(ROOT, 'lib', 'model_profile.js');
 const BG_PATH = path.join(ROOT, 'background.js');
 
 function loadBackground({ browser, fetch: mockFetch } = {}) {
   const obsSrc = fs.readFileSync(OBS_PATH, 'utf8');
+  const presetsSrc = fs.readFileSync(PRESETS_PATH, 'utf8');
+  const profileSrc = fs.readFileSync(PROFILE_PATH, 'utf8');
   const src = fs.readFileSync(BG_PATH, 'utf8');
 
   // Capture any setInterval calls so tests can trigger them manually
@@ -29,8 +33,8 @@ function loadBackground({ browser, fetch: mockFetch } = {}) {
   const mockSetInterval = (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; };
   const mockClearInterval = () => {};
 
-  // Mirror extension load order: lib/observability.js then background.js
-  // Provide globalThis so observability's IIFE attaches WaldoTabsLogger / waldoTabsEmitEvent.
+  // Mirror extension load order: observability → model_presets → model_profile → background
+  // Provide globalThis so lib IIFEs attach WaldoTabsLogger / resolveModelProfile / etc.
   const ctx = {
     browser,
     fetch: mockFetch || (() => Promise.reject(new Error('fetch not mocked — seed via loadBackground({ fetch })'))),
@@ -42,12 +46,16 @@ function loadBackground({ browser, fetch: mockFetch } = {}) {
     Promise,
     URL,
     URLSearchParams,
+    // model_presets / model_profile use CommonJS guards; stub so browser path wins
+    module: undefined,
     _intervals: intervals
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
 
   vm.runInContext(obsSrc, ctx);
+  vm.runInContext(presetsSrc, ctx);
+  vm.runInContext(profileSrc, ctx);
   vm.runInContext(src, ctx);
 
   // background.js calls loadTabCache() at the bottom (line 399).
