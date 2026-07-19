@@ -1,0 +1,109 @@
+// registry.unit.test.js — T-TABS-AR-1 tool registry
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.join(__dirname, '..');
+const {
+  getTool,
+  allTools,
+  toOpenAITools,
+  TOOLS,
+} = require(path.join(root, 'lib', 'tools', 'registry.js'));
+
+const EXPECTED_IDS = [
+  'list_interactive',
+  'read_content',
+  'click',
+  'fill',
+  'scroll',
+];
+
+test('registry completeness: all five tools present', () => {
+  const tools = allTools();
+  assert.equal(tools.length, 5, `expected 5 tools, got ${tools.length}`);
+  for (const id of EXPECTED_IDS) {
+    assert.ok(TOOLS[id], `missing TOOLS.${id}`);
+    const t = getTool(id);
+    assert.ok(t, `getTool(${id}) should return a def`);
+    assert.equal(t.id, id);
+  }
+});
+
+test('schema shape: each tool has id, description, parameters, tags, side_effect, approval_required', () => {
+  for (const t of allTools()) {
+    assert.equal(typeof t.id, 'string');
+    assert.ok(t.id.length > 0);
+    assert.equal(typeof t.description, 'string');
+    assert.ok(t.description.length > 0);
+
+    assert.equal(typeof t.parameters, 'object');
+    assert.ok(t.parameters !== null);
+    assert.equal(t.parameters.type, 'object');
+    assert.equal(typeof t.parameters.properties, 'object');
+
+    assert.ok(Array.isArray(t.tags), `${t.id}.tags should be array`);
+    assert.ok(t.tags.length > 0, `${t.id}.tags non-empty`);
+    for (const tag of t.tags) {
+      assert.ok(
+        ['page', 'read', 'act', 'vision'].includes(tag),
+        `${t.id} unexpected tag: ${tag}`
+      );
+    }
+
+    assert.ok(
+      t.side_effect === 'read' || t.side_effect === 'act',
+      `${t.id}.side_effect must be read|act`
+    );
+    assert.equal(typeof t.approval_required, 'boolean');
+  }
+});
+
+test('act tools require approval; read tools do not', () => {
+  assert.equal(getTool('list_interactive').side_effect, 'read');
+  assert.equal(getTool('list_interactive').approval_required, false);
+  assert.equal(getTool('read_content').side_effect, 'read');
+  assert.equal(getTool('read_content').approval_required, false);
+  assert.equal(getTool('click').side_effect, 'act');
+  assert.equal(getTool('click').approval_required, true);
+  assert.equal(getTool('fill').side_effect, 'act');
+  assert.equal(getTool('fill').approval_required, true);
+});
+
+test('toOpenAITools non-empty for act tools', () => {
+  const actTools = allTools().filter((t) => t.tags.includes('act') || t.side_effect === 'act');
+  assert.ok(actTools.length >= 3, 'expected multiple act tools');
+  const openai = toOpenAITools(actTools);
+  assert.ok(openai.length > 0, 'toOpenAITools(act) should be non-empty');
+  for (const entry of openai) {
+    assert.equal(entry.type, 'function');
+    assert.equal(typeof entry.function.name, 'string');
+    assert.ok(entry.function.name.length > 0);
+    assert.equal(typeof entry.function.description, 'string');
+    assert.equal(typeof entry.function.parameters, 'object');
+    assert.equal(entry.function.parameters.type, 'object');
+  }
+  const allExport = toOpenAITools();
+  assert.equal(allExport.length, 5);
+});
+
+test('getTool unknown returns null', () => {
+  assert.equal(getTool('not_a_real_tool'), null);
+  assert.equal(getTool(''), null);
+  assert.equal(getTool(undefined), null);
+  assert.equal(getTool(null), null);
+});
+
+test('manifest loads registry before background.js', () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(root, 'manifest.json'), 'utf8')
+  );
+  const scripts = manifest.background.scripts;
+  const iReg = scripts.indexOf('lib/tools/registry.js');
+  const iBg = scripts.indexOf('background.js');
+  assert.ok(iReg >= 0, 'lib/tools/registry.js in background.scripts');
+  assert.ok(iBg > iReg, 'registry.js must load before background.js');
+});

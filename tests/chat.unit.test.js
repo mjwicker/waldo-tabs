@@ -251,6 +251,24 @@ test('pageAction returns error when no active tab exists', async () => {
   assert.ok(resp.error, 'should return error when no active tab');
 });
 
+test('pageAction unknown tool returns structured unknown_tool error', async () => {
+  const { browser } = installBrowserMock({
+    tabs: [{ id: 9, title: 'Page', url: 'https://example.com', active: true }],
+  });
+
+  const ctx = loadBackground({ browser });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'pageAction',
+    tool:   'hack_the_planet',
+    args:   {},
+  });
+
+  assert.equal(resp.error, 'unknown_tool');
+  assert.equal(resp.tool, 'hack_the_planet');
+});
+
 // ─── Ollama contract regression ───────────────────────────────────────────────
 // These tests verify the SUCCESS paths (failure paths already covered in messages.unit.test.js).
 // Regression goal: consumers MUST read result.detected / result.ok, never result.status.

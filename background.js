@@ -155,13 +155,18 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
 
   // ── pageAction — execute a single primitive on the active tab ────────────────
   // sidebar.js sends { action: 'pageAction', tool, args } after user approves.
-  // Supported tools: list_interactive | click | fill | scroll
+  // Tool ids resolve via lib/tools/registry.js only (T-TABS-AR-1).
   if (message.action === 'pageAction') {
     try {
+      const { tool, args } = message;
+      const def = typeof getTool === 'function' ? getTool(tool) : null;
+      if (!def) {
+        return { error: 'unknown_tool', tool: tool };
+      }
+
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
       if (!tab?.id) return { error: 'No active tab' };
 
-      const { tool, args } = message;
       const result = await browser.scripting.executeScript({
         target: { tabId: tab.id },
         func: (t, a) => {
@@ -171,7 +176,7 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
           }
           return window._waldoTabsAction(t, a);
         },
-        args: [tool, args || {}]
+        args: [def.id, args || {}]
       });
       return result[0]?.result || { error: 'No result' };
     } catch (err) {
