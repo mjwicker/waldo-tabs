@@ -293,6 +293,94 @@ function showApprovalCard(toolCall) {
   });
 }
 
+// ─── Intent plan + host pre-tools (T-TABS-AR-5) ───────────────────────────────
+
+/**
+ * Plan this turn (page-grounded / chitchat / act). Falls back if intent_router not loaded.
+ * @param {string} userText
+ * @returns {{ must_run: string[], tool_choice: string, intent: string }}
+ */
+function planThisTurn(userText) {
+  if (typeof planTurn === 'function') {
+    return planTurn(userText, { pageContext });
+  }
+  return { must_run: [], tool_choice: 'auto', intent: 'general' };
+}
+
+/**
+ * Whether a must_run tool may auto-execute without the Allow/Skip card.
+ * Read tools (approval_required false) auto-run; act tools stay approval-gated.
+ * @param {string} toolId
+ * @returns {boolean}
+ */
+function canAutoRunMustTool(toolId) {
+  if (typeof getTool === 'function') {
+    const def = getTool(toolId);
+    if (def) return !def.approval_required && def.side_effect === 'read';
+  }
+  // Safe default when registry not loaded: only known read tool
+  return toolId === 'read_content' || toolId === 'list_interactive';
+}
+
+/**
+ * Run host pre-tools from the intent plan; inject observations into history.
+ * @param {string[]} mustRun
+ * @param {number} actionCount
+ * @returns {Promise<number>} updated actionCount
+ */
+async function runMustRunTools(mustRun, actionCount) {
+  const list = Array.isArray(mustRun) ? mustRun : [];
+  let count = actionCount;
+  for (const toolId of list) {
+    if (count >= ACTION_HARD_CAP) break;
+    if (!toolId || typeof toolId !== 'string') continue;
+    if (!canAutoRunMustTool(toolId)) {
+      // Act obligations are not auto-forced here — leave to model + approval card
+      logger.info('runMustRunTools: skip non-auto tool', toolId);
+      continue;
+    }
+    // Only run tools present in the current catalog when known
+    if (Array.isArray(toolCatalogCache.tools) && toolCatalogCache.tools.length) {
+      const allowed = toolCatalogCache.tools.some((t) => t && t.id === toolId);
+      if (!allowed) {
+        logger.warn('runMustRunTools: tool not in catalog', toolId);
+        continue;
+      }
+    }
+
+    count++;
+    addNote(`↳ Running ${toolId}…`);
+    let actionResult;
+    try {
+      actionResult = await browser.runtime.sendMessage({
+        action: 'pageAction',
+        tool: toolId,
+        args: {},
+      });
+    } catch (err) {
+      logger.warn('runMustRunTools: pageAction failed', toolId, err);
+      actionResult = { error: err.message || String(err) };
+    }
+
+    const observation =
+      (actionResult && actionResult.observation) ||
+      (actionResult && actionResult.error
+        ? `Error: ${actionResult.error}`
+        : 'Done.');
+    addNote(`↳ ${observation}`);
+
+    history.push({
+      role: 'assistant',
+      content: `[called ${toolId}]`,
+    });
+    history.push({
+      role: 'user',
+      content: `Tool result: ${observation}`,
+    });
+  }
+  return count;
+}
+
 // ─── Main send + agentic loop ─────────────────────────────────────────────────
 
 async function sendMessage() {
@@ -308,24 +396,39 @@ async function sendMessage() {
 
   const thinking = addThinking();
   let actionCount = 0;
+  /** @type {{ must_run: string[], tool_choice: string, intent: string }} */
+  let turnPlan = { must_run: [], tool_choice: 'auto', intent: 'general' };
 
   try {
     // Profile-gated tool list for this turn (T-TABS-AR-3)
     await refreshToolCatalog();
 
+    // Host obligation router: page-grounded asks pre-run read_content (T-TABS-AR-5)
+    turnPlan = planThisTurn(userText);
+    if (turnPlan.must_run && turnPlan.must_run.length) {
+      actionCount = await runMustRunTools(turnPlan.must_run, actionCount);
+    }
+
+    const toolChoice = turnPlan.tool_choice || 'auto';
+    // After host pre-tools, message history already has user + observations —
+    // use history-only build (same as subsequent agentic iterations).
+    const usedPreTools = actionCount > 0;
+
     // Agentic loop: model may request tool calls up to ACTION_HARD_CAP times
     while (actionCount <= ACTION_HARD_CAP) {
-      // On first turn, messages already include user text from history; subsequent turns
-      // inject the tool observations into history so the model can reason about them.
+      // On first turn without pre-tools, buildMessages includes user text;
+      // after pre-tools or subsequent turns, history already has observations.
 
       const resp = await browser.runtime.sendMessage({
         action: 'chat',
-        messages: actionCount === 0
-          ? buildMessages(userText)
-          : [
-              { role: 'system', content: buildMessages('').find(m => m.role === 'system').content },
-              ...history
-            ]
+        messages:
+          actionCount === 0 && !usedPreTools
+            ? buildMessages(userText)
+            : [
+                { role: 'system', content: buildMessages('').find(m => m.role === 'system').content },
+                ...history
+              ],
+        tool_choice: toolChoice,
       });
 
       thinking.remove();
@@ -339,6 +442,14 @@ async function sendMessage() {
       const assistantText = resp.content || '';
       // T-TABS-AR-4: native tool_calls first; fenced JSON still works for Ollama
       const toolCall = resolveToolCallFromChatResponse(resp);
+
+      // tool_choice none: never enter tool execution path even if model tries
+      if (toolChoice === 'none') {
+        if (assistantText) addMsg('assistant', assistantText);
+        else addMsg('assistant', assistantText || '(empty response)');
+        history.push({ role: 'assistant', content: assistantText || '' });
+        break;
+      }
 
       if (!toolCall || actionCount >= ACTION_HARD_CAP) {
         // Plain response — display and end loop
@@ -356,8 +467,13 @@ async function sendMessage() {
       const prose = assistantText.replace(/```json[\s\S]*?```/, '').trim();
       if (prose) addMsg('assistant', prose);
 
-      // Ask user to approve the action — same pageAction path for native + fence
-      const approved = await showApprovalCard(toolCall);
+      // Read tools (no approval) may soft-auto-run; act keeps Allow/Skip card
+      let approved = true;
+      const def = typeof getTool === 'function' ? getTool(toolCall.tool) : null;
+      const needsApproval = def ? !!def.approval_required : true;
+      if (needsApproval) {
+        approved = await showApprovalCard(toolCall);
+      }
       if (!approved) {
         history.push({
           role: 'assistant',
