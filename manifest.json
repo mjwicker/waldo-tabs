@@ -35,6 +35,7 @@
       "lib/observability.js",
       "lib/model_presets.js",
       "lib/tools/registry.js",
+      "lib/tools/catalog.js",
       "lib/model_profile.js",
       "background.js"
     ]

@@ -20,6 +20,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const OBS_PATH = path.join(ROOT, 'lib', 'observability.js');
 const PRESETS_PATH = path.join(ROOT, 'lib', 'model_presets.js');
 const REGISTRY_PATH = path.join(ROOT, 'lib', 'tools', 'registry.js');
+const CATALOG_PATH = path.join(ROOT, 'lib', 'tools', 'catalog.js');
 const PROFILE_PATH = path.join(ROOT, 'lib', 'model_profile.js');
 const BG_PATH = path.join(ROOT, 'background.js');
 
@@ -27,6 +28,7 @@ function loadBackground({ browser, fetch: mockFetch } = {}) {
   const obsSrc = fs.readFileSync(OBS_PATH, 'utf8');
   const presetsSrc = fs.readFileSync(PRESETS_PATH, 'utf8');
   const registrySrc = fs.readFileSync(REGISTRY_PATH, 'utf8');
+  const catalogSrc = fs.readFileSync(CATALOG_PATH, 'utf8');
   const profileSrc = fs.readFileSync(PROFILE_PATH, 'utf8');
   const src = fs.readFileSync(BG_PATH, 'utf8');
 
@@ -36,7 +38,7 @@ function loadBackground({ browser, fetch: mockFetch } = {}) {
   const mockClearInterval = () => {};
 
   // Mirror extension load order:
-  // observability → model_presets → registry → model_profile → background
+  // observability → model_presets → registry → catalog → model_profile → background
   const ctx = {
     browser,
     fetch: mockFetch || (() => Promise.reject(new Error('fetch not mocked — seed via loadBackground({ fetch })'))),
@@ -58,6 +60,7 @@ function loadBackground({ browser, fetch: mockFetch } = {}) {
   vm.runInContext(obsSrc, ctx);
   vm.runInContext(presetsSrc, ctx);
   vm.runInContext(registrySrc, ctx);
+  vm.runInContext(catalogSrc, ctx);
   vm.runInContext(profileSrc, ctx);
   vm.runInContext(src, ctx);
 

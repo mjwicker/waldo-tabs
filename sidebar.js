@@ -27,6 +27,14 @@ const pageCtxTitle = document.getElementById('pageCtxTitle');
 let history = [];
 let pageContext = null;  // { title, url, content } when toggled on
 
+// Cached tool catalog for the current model profile (T-TABS-AR-3).
+// Populated via background `getToolCatalog` — only these tools appear in the system prompt.
+let toolCatalogCache = {
+  tools: null,          // serialized ToolDef[]
+  promptSection: null,  // preformatted Available tools section
+  fetchedAt: 0,
+};
+
 // ─── DOM helpers (textContent only — no innerHTML with untrusted data) ─────────
 
 function addMsg(role, text) {
@@ -102,22 +110,97 @@ usePageCtx.addEventListener('change', async () => {
   }
 });
 
+// ─── Tool catalog (profile-gated) ─────────────────────────────────────────────
+
+/**
+ * Refresh catalog from background (resolveModelProfile + catalogFor).
+ * Falls back to a static read/act list if the message fails so chat still works.
+ */
+async function refreshToolCatalog() {
+  try {
+    const resp = await browser.runtime.sendMessage({ action: 'getToolCatalog' });
+    if (resp && !resp.error && Array.isArray(resp.tools)) {
+      toolCatalogCache = {
+        tools: resp.tools,
+        promptSection: resp.promptSection || formatLocalCatalogSection(resp.tools),
+        fetchedAt: Date.now(),
+      };
+      return toolCatalogCache;
+    }
+    logger.warn('refreshToolCatalog: bad response', resp && resp.error);
+  } catch (err) {
+    logger.warn('refreshToolCatalog failed', err);
+  }
+  // Offline / handler-missing fallback: known non-vision tools only
+  const fallback = [
+    { id: 'list_interactive', description: 'List visible interactive elements on the current page.' },
+    { id: 'read_content', description: 'Read the main readable text of the current page.' },
+    { id: 'click', description: 'Click an interactive element by index.', parameters: { properties: { index: { type: 'integer' } } } },
+    { id: 'fill', description: 'Fill an input by index.', parameters: { properties: { index: { type: 'integer' }, value: { type: 'string' } } } },
+    { id: 'scroll', description: 'Scroll the page.', parameters: { properties: { direction: { type: 'string' }, pixels: { type: 'integer' } } } },
+  ];
+  toolCatalogCache = {
+    tools: fallback,
+    promptSection: formatLocalCatalogSection(fallback),
+    fetchedAt: Date.now(),
+  };
+  return toolCatalogCache;
+}
+
+/** Local formatter when background promptSection is missing (mirrors catalog.js lightly). */
+function formatLocalCatalogSection(tools) {
+  if (!Array.isArray(tools) || !tools.length) {
+    return 'Available tools: (none for this model turn).';
+  }
+  const hints = tools.map((t) => {
+    const props = t.parameters && t.parameters.properties ? t.parameters.properties : null;
+    if (!props || !Object.keys(props).length) return t.id;
+    const parts = Object.keys(props).map((k) => {
+      const s = props[k] || {};
+      if (s.type === 'integer' || s.type === 'number') return `"${k}":N`;
+      return `"${k}":"…"`;
+    });
+    return `${t.id} {${parts.join(',')}}`;
+  });
+  const descs = tools.map((t) => (t.description ? `${t.id}: ${t.description}` : t.id)).join('\n');
+  return [`Available tools: ${hints.join(' | ')}`, descs].join('\n');
+}
+
+function getCatalogPromptSection() {
+  if (toolCatalogCache.promptSection) return toolCatalogCache.promptSection;
+  if (Array.isArray(toolCatalogCache.tools)) {
+    return formatLocalCatalogSection(toolCatalogCache.tools);
+  }
+  return 'Available tools: (catalog not loaded yet).';
+}
+
 // ─── Build messages array for the model ──────────────────────────────────────
 
-function buildMessages(userText) {
+/**
+ * Build chat messages. Tool list comes from toolCatalogCache (profile-gated via getToolCatalog).
+ * @param {string} userText
+ * @param {{ tools?: object[], promptSection?: string }|null} [catalogOverride]
+ */
+function buildMessages(userText, catalogOverride) {
+  const catalogSection =
+    (catalogOverride && catalogOverride.promptSection) ||
+    (catalogOverride && Array.isArray(catalogOverride.tools)
+      ? formatLocalCatalogSection(catalogOverride.tools)
+      : null) ||
+    getCatalogPromptSection();
+
   const systemParts = [
     'You are Waldo, a helpful browser assistant.',
     'When you need to read or interact with the current page, reply with a JSON tool call in a fenced code block like this:',
     '```json\n{"tool": "list_interactive"}\n```',
     'or',
     '```json\n{"tool": "click", "args": {"index": 2}}\n```',
-    'Available tools: list_interactive | read_content | click {"index":N} | fill {"index":N,"value":"text"} | scroll {"index":N} or scroll {"direction":"down","pixels":400}',
-    'list_interactive returns the page title, URL, and a list of clickable elements — call it before clicking/filling, or when the user asks what page/site they are on.',
-    'read_content returns the page title, URL, and its main readable text — call it whenever the user asks about the page\'s content (e.g. "summarize this", "what does this say", "tell me about this page") and you do not already have page context below.',
-    'If "Use this page" is off, you have NO information about the current page — not its title, URL, or content — until you call list_interactive or read_content.',
+    catalogSection,
+    'If "Use this page" is off, you have NO information about the current page — not its title, URL, or content — until you call a page-read tool from the catalog above (e.g. list_interactive or read_content when available).',
     'If page context IS provided below, you already have the content; do not call read_content again for the same question.',
     'For general conversation unrelated to the current page, no tool call is needed.',
     'Never guess or state a specific site name, URL, or page content you have not actually been given — say plainly that you do not know, or call the appropriate tool to find out.',
+    'Only use tools listed in Available tools above — do not invent tool names.',
   ];
 
   if (pageContext?.content) {
@@ -207,9 +290,11 @@ async function sendMessage() {
   let actionCount = 0;
 
   try {
+    // Profile-gated tool list for this turn (T-TABS-AR-3)
+    await refreshToolCatalog();
+
     // Agentic loop: model may request tool calls up to ACTION_HARD_CAP times
     while (actionCount <= ACTION_HARD_CAP) {
-      const messages = buildMessages(actionCount === 0 ? userText : '[tool result received — continue]');
       // On first turn, messages already include user text from history; subsequent turns
       // inject the tool observations into history so the model can reason about them.
 
@@ -311,9 +396,13 @@ chatInput.addEventListener('input', () => {
 browser.storage.onChanged.addListener(async (changes, area) => {
   if (area === 'local' && changes.settings) {
     await refreshProviderChip();
+    // Model/provider change may flip vision → text catalog
+    toolCatalogCache.fetchedAt = 0;
+    try { await refreshToolCatalog(); } catch (_) { /* ignore */ }
   }
 });
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 
 refreshProviderChip();
+refreshToolCatalog().catch((err) => logger.warn('init refreshToolCatalog', err));

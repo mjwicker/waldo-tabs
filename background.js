@@ -145,6 +145,46 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
     }
   }
 
+  // ── Tool catalog for this turn (T-TABS-AR-3) ────────────────────────────────
+  // Sidebar buildMessages lists only these tools in the system prompt.
+  if (message.action === 'getToolCatalog') {
+    try {
+      const settingsData = await browser.storage.local.get('settings');
+      const settings =
+        (message.settings && typeof message.settings === 'object'
+          ? message.settings
+          : null) ||
+        settingsData.settings ||
+        defaultSettings();
+      const profile =
+        typeof resolveModelProfileAsync === 'function'
+          ? await resolveModelProfileAsync(settings)
+          : typeof resolveModelProfile === 'function'
+            ? resolveModelProfile(settings)
+            : { input_modalities: ['text'], output_modalities: ['text'] };
+      const tools =
+        typeof catalogFor === 'function'
+          ? catalogFor(profile)
+          : typeof allTools === 'function'
+            ? allTools()
+            : [];
+      const serialized =
+        typeof serializeTools === 'function' ? serializeTools(tools) : tools;
+      const promptSection =
+        typeof formatCatalogPromptSection === 'function'
+          ? formatCatalogPromptSection(tools)
+          : '';
+      return {
+        tools: serialized,
+        promptSection,
+        profile,
+      };
+    } catch (err) {
+      logger.warn('getToolCatalog failed', err);
+      return { error: err.message || String(err) };
+    }
+  }
+
   if (message.action === 'refreshOpenRouterModels') {
     try {
       if (typeof refreshOpenRouterModelsCache !== 'function') {
@@ -452,12 +492,29 @@ async function callWithSavedSettings(messages, opts = {}) {
   const settings = settingsData.settings || defaultSettings();
   if (!settings.apiEndpoint) throw new Error('No AI provider configured. Open Settings to set one up.');
 
+  // T-TABS-AR-3: strip image content parts when profile has no image input
+  let shaped = messages;
+  try {
+    const profile =
+      typeof resolveModelProfileAsync === 'function'
+        ? await resolveModelProfileAsync(settings)
+        : typeof resolveModelProfile === 'function'
+          ? resolveModelProfile(settings)
+          : null;
+    if (profile && typeof shapeMessagesForProfile === 'function') {
+      shaped = shapeMessagesForProfile(messages, profile);
+    }
+  } catch (err) {
+    logger.warn('callWithSavedSettings: profile/shape failed; sending unshaped', err);
+    shaped = messages;
+  }
+
   if (settings._provider === 'google') {
     const token = await getGoogleAccessToken();
     if (!token) throw new Error('Google not connected. Open Settings and connect your Google account.');
-    return callModelGemini(messages, settings, token);
+    return callModelGemini(shaped, settings, token);
   }
-  return callModel(messages, settings, opts);
+  return callModel(shaped, settings, opts);
 }
 
 async function summarizeViaApi(text, settings) {
