@@ -12,6 +12,9 @@ const {
   allTools,
   toOpenAITools,
   TOOLS,
+  normalizeToolChoice,
+  parseNativeToolCalls,
+  extractFencedToolCall,
 } = require(path.join(root, 'lib', 'tools', 'registry.js'));
 
 const EXPECTED_IDS = [
@@ -95,6 +98,73 @@ test('getTool unknown returns null', () => {
   assert.equal(getTool(''), null);
   assert.equal(getTool(undefined), null);
   assert.equal(getTool(null), null);
+});
+
+// ── T-TABS-AR-4 parsers ───────────────────────────────────────────────────────
+
+test('normalizeToolChoice accepts auto/required/none and defaults', () => {
+  assert.equal(normalizeToolChoice(undefined), 'auto');
+  assert.equal(normalizeToolChoice(null), 'auto');
+  assert.equal(normalizeToolChoice(''), 'auto');
+  assert.equal(normalizeToolChoice('auto'), 'auto');
+  assert.equal(normalizeToolChoice('REQUIRED'), 'required');
+  assert.equal(normalizeToolChoice('none'), 'none');
+  assert.equal(normalizeToolChoice('bogus'), 'auto');
+  const forced = { type: 'function', function: { name: 'click' } };
+  assert.equal(normalizeToolChoice(forced), forced);
+});
+
+test('parseNativeToolCalls empty / missing → []', () => {
+  assert.deepEqual(parseNativeToolCalls(null), []);
+  assert.deepEqual(parseNativeToolCalls({}), []);
+  assert.deepEqual(parseNativeToolCalls({ tool_calls: [] }), []);
+  assert.deepEqual(parseNativeToolCalls({ tool_calls: null }), []);
+});
+
+test('parseNativeToolCalls maps function.name + arguments JSON string', () => {
+  const out = parseNativeToolCalls({
+    tool_calls: [
+      {
+        id: 'call_abc',
+        type: 'function',
+        function: { name: 'scroll', arguments: '{"direction":"down","pixels":400}' },
+      },
+    ],
+  });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].tool, 'scroll');
+  assert.deepEqual(out[0].args, { direction: 'down', pixels: 400 });
+  assert.equal(out[0].id, 'call_abc');
+});
+
+test('parseNativeToolCalls tolerates invalid arguments JSON as empty args', () => {
+  const out = parseNativeToolCalls({
+    tool_calls: [
+      { function: { name: 'click', arguments: 'not-json' } },
+    ],
+  });
+  assert.equal(out[0].tool, 'click');
+  assert.deepEqual(out[0].args, {});
+});
+
+test('extractFencedToolCall reads ```json tool fence', () => {
+  const text = 'Sure.\n```json\n{"tool": "read_content"}\n```\n';
+  const tc = extractFencedToolCall(text);
+  assert.ok(tc);
+  assert.equal(tc.tool, 'read_content');
+});
+
+test('extractFencedToolCall with args', () => {
+  const text = '```json\n{"tool": "fill", "args": {"index": 0, "value": "x"}}\n```';
+  const tc = extractFencedToolCall(text);
+  assert.equal(tc.tool, 'fill');
+  assert.deepEqual(tc.args, { index: 0, value: 'x' });
+});
+
+test('extractFencedToolCall returns null without fence', () => {
+  assert.equal(extractFencedToolCall('plain prose only'), null);
+  assert.equal(extractFencedToolCall(''), null);
+  assert.equal(extractFencedToolCall(null), null);
 });
 
 test('manifest loads registry before background.js', () => {

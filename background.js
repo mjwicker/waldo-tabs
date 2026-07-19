@@ -215,12 +215,26 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
   }
 
   // ── Chat — general conversation + page Q&A ──────────────────────────────────
-  // sidebar.js sends { action: 'chat', messages: [...] }
+  // sidebar.js sends { action: 'chat', messages: [...], tool_choice? }
   // messages is a full conversation history; sidebar prepends page context when toggled.
+  // T-TABS-AR-4: when profile.native_tools, attach OpenAI tools[] and return toolCall(s).
   if (message.action === 'chat') {
     try {
-      const content = await callWithSavedSettings(message.messages, { maxTokens: 1000 });
-      return { content };
+      const result = await callWithSavedSettings(message.messages, {
+        maxTokens: 1000,
+        enableTools: true,
+        structured: true,
+        tool_choice: message.tool_choice,
+        tools: message.tools,
+      });
+      if (typeof result === 'string') {
+        return { content: result };
+      }
+      return {
+        content: result.content || '',
+        toolCall: result.toolCall || null,
+        toolCalls: Array.isArray(result.toolCalls) ? result.toolCalls : [],
+      };
     } catch (err) {
       return { error: err.message };
     }
@@ -437,32 +451,78 @@ async function prepareForDiscard(tab) {
 
 // ─── Unified model caller ─────────────────────────────────────────────────────
 
+/**
+ * Build a structured chat result from an OpenAI-compat completion message.
+ * @param {object} message  choices[0].message
+ * @returns {{ content: string, toolCalls: object[], toolCall: object|null }}
+ */
+function structuredFromMessage(message) {
+  const msg = message && typeof message === 'object' ? message : {};
+  const raw = msg.content;
+  const content =
+    raw == null ? '' : typeof raw === 'string' ? raw : String(raw);
+  const toolCalls =
+    typeof parseNativeToolCalls === 'function'
+      ? parseNativeToolCalls(msg)
+      : [];
+  return {
+    content,
+    toolCalls,
+    toolCall: toolCalls.length ? toolCalls[0] : null,
+  };
+}
+
 // OpenAI-compatible — works with OpenRouter, Ollama, llama.cpp, WaldoAI, OpenAI, etc.
-async function callModel(messages, settings, { maxTokens = 500 } = {}) {
+// T-TABS-AR-4: optional tools + tool_choice when profile.native_tools; returns
+// structured { content, toolCall, toolCalls } when opts.structured or tools sent.
+async function callModel(messages, settings, opts = {}) {
+  const maxTokens = opts.maxTokens != null ? opts.maxTokens : 500;
+  const tools = Array.isArray(opts.tools) ? opts.tools : null;
+  const wantStructured = !!opts.structured || !!(tools && tools.length);
+
+  const body = {
+    model: settings.model || 'gpt-4o-mini',
+    messages,
+    max_tokens: maxTokens,
+  };
+
+  if (tools && tools.length > 0) {
+    body.tools = tools;
+    const choice =
+      typeof normalizeToolChoice === 'function'
+        ? normalizeToolChoice(opts.tool_choice)
+        : opts.tool_choice || 'auto';
+    body.tool_choice = choice || 'auto';
+  }
+
   const resp = await fetch(`${settings.apiEndpoint}/v1/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(settings.apiKey ? { 'Authorization': `Bearer ${settings.apiKey}` } : {})
     },
-    body: JSON.stringify({
-      model: settings.model || 'gpt-4o-mini',
-      messages,
-      max_tokens: maxTokens
-    })
+    body: JSON.stringify(body)
   });
   if (!resp.ok) throw new Error(`API error ${resp.status}`);
   const data = await resp.json();
-  const content = data.choices?.[0]?.message?.content;
-  if (!content) throw new Error('Empty response from model');
-  return content;
+  const message = data.choices?.[0]?.message || {};
+  const structured = structuredFromMessage(message);
+
+  if (!structured.content && !structured.toolCalls.length) {
+    throw new Error('Empty response from model');
+  }
+
+  if (wantStructured) return structured;
+  return structured.content;
 }
 
 // Google Gemini — separate path (different auth + endpoint shape)
-async function callModelGemini(messages, settings, accessToken) {
+// No native OpenAI tools schema here (profile.native_tools is false for google).
+async function callModelGemini(messages, settings, accessToken, opts = {}) {
   const userContent = messages.filter(m => m.role !== 'system').map(m => m.content).join('\n');
   const systemPrompt = messages.find(m => m.role === 'system')?.content || '';
   const fullPrompt = systemPrompt ? `${systemPrompt}\n\n${userContent}` : userContent;
+  const maxTokens = opts.maxTokens != null ? opts.maxTokens : 500;
 
   const model = encodeURIComponent(settings.model || 'gemini-2.0-flash');
   const resp = await fetch(
@@ -475,7 +535,7 @@ async function callModelGemini(messages, settings, accessToken) {
       },
       body: JSON.stringify({
         contents: [{ parts: [{ text: fullPrompt }] }],
-        generationConfig: { maxOutputTokens: 500 }
+        generationConfig: { maxOutputTokens: maxTokens }
       })
     }
   );
@@ -483,7 +543,37 @@ async function callModelGemini(messages, settings, accessToken) {
   const data = await resp.json();
   const content = data.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!content) throw new Error('Empty Gemini response');
+  if (opts.structured) {
+    return { content, toolCalls: [], toolCall: null };
+  }
   return content;
+}
+
+/**
+ * Resolve tools[] for a native function-calling turn.
+ * Prefer explicit opts.tools (already OpenAI-shaped or ToolDef[]); else catalogFor(profile).
+ * @returns {object[]|null} OpenAI tools[] or null when none
+ */
+function resolveOpenAIToolsForCall(profile, opts) {
+  if (!opts || !opts.enableTools) return null;
+  if (!profile || !profile.native_tools) return null;
+
+  let list = null;
+  if (Array.isArray(opts.tools) && opts.tools.length) {
+    // Already OpenAI-shaped?
+    if (opts.tools[0] && opts.tools[0].type === 'function' && opts.tools[0].function) {
+      return opts.tools;
+    }
+    list = opts.tools;
+  } else if (typeof catalogFor === 'function') {
+    list = catalogFor(profile);
+  } else if (typeof allTools === 'function') {
+    list = allTools();
+  }
+
+  if (!list || !list.length) return null;
+  if (typeof toOpenAITools === 'function') return toOpenAITools(list);
+  return null;
 }
 
 // Dispatch to the right caller based on saved settings
@@ -493,9 +583,11 @@ async function callWithSavedSettings(messages, opts = {}) {
   if (!settings.apiEndpoint) throw new Error('No AI provider configured. Open Settings to set one up.');
 
   // T-TABS-AR-3: strip image content parts when profile has no image input
+  // T-TABS-AR-4: when enableTools + profile.native_tools, attach tools + tool_choice
   let shaped = messages;
+  let profile = null;
   try {
-    const profile =
+    profile =
       typeof resolveModelProfileAsync === 'function'
         ? await resolveModelProfileAsync(settings)
         : typeof resolveModelProfile === 'function'
@@ -509,12 +601,25 @@ async function callWithSavedSettings(messages, opts = {}) {
     shaped = messages;
   }
 
+  const callOpts = {
+    maxTokens: opts.maxTokens != null ? opts.maxTokens : 500,
+    structured: !!opts.structured,
+    tool_choice: opts.tool_choice,
+  };
+
+  const openaiTools = resolveOpenAIToolsForCall(profile, opts);
+  if (openaiTools && openaiTools.length) {
+    callOpts.tools = openaiTools;
+    // structured required so chat can read toolCall even when content is empty
+    callOpts.structured = true;
+  }
+
   if (settings._provider === 'google') {
     const token = await getGoogleAccessToken();
     if (!token) throw new Error('Google not connected. Open Settings and connect your Google account.');
-    return callModelGemini(shaped, settings, token);
+    return callModelGemini(shaped, settings, token, callOpts);
   }
-  return callModel(shaped, settings, opts);
+  return callModel(shaped, settings, callOpts);
 }
 
 async function summarizeViaApi(text, settings) {

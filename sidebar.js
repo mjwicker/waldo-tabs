@@ -221,10 +221,15 @@ function buildMessages(userText, catalogOverride) {
 }
 
 // ─── Tool-call parser ─────────────────────────────────────────────────────────
+// Fence fallback for Ollama / text-only (no native tool_calls). Native path
+// returns { tool, args } from background chat (T-TABS-AR-4).
 
 function extractToolCall(text) {
-  // Look for ```json ... ``` or bare { "tool": ... }
-  const fenced = text.match(/```json\s*([\s\S]*?)```/);
+  if (typeof extractFencedToolCall === 'function') {
+    return extractFencedToolCall(text);
+  }
+  // Inline fallback when registry.js is not loaded in this document
+  const fenced = text && typeof text === 'string' ? text.match(/```json\s*([\s\S]*?)```/) : null;
   const jsonStr = fenced ? fenced[1].trim() : null;
   if (!jsonStr) return null;
   try {
@@ -234,6 +239,21 @@ function extractToolCall(text) {
     logger.warn('extractToolCall: fenced JSON block is not a valid tool call', err);
   }
   return null;
+}
+
+/**
+ * Prefer native toolCall from chat response; fall back to fenced JSON in content.
+ * @param {{ toolCall?: object, toolCalls?: object[], content?: string }} resp
+ * @returns {{ tool: string, args?: object }|null}
+ */
+function resolveToolCallFromChatResponse(resp) {
+  if (!resp || typeof resp !== 'object') return null;
+  if (resp.toolCall && typeof resp.toolCall.tool === 'string') return resp.toolCall;
+  if (Array.isArray(resp.toolCalls) && resp.toolCalls.length) {
+    const first = resp.toolCalls[0];
+    if (first && typeof first.tool === 'string') return first;
+  }
+  return extractToolCall(resp.content || '');
 }
 
 // ─── Approval card ────────────────────────────────────────────────────────────
@@ -316,16 +336,18 @@ async function sendMessage() {
         break;
       }
 
-      const assistantText = resp.content;
-      const toolCall = extractToolCall(assistantText);
+      const assistantText = resp.content || '';
+      // T-TABS-AR-4: native tool_calls first; fenced JSON still works for Ollama
+      const toolCall = resolveToolCallFromChatResponse(resp);
 
       if (!toolCall || actionCount >= ACTION_HARD_CAP) {
         // Plain response — display and end loop
         const displayText = toolCall
           ? assistantText.replace(/```json[\s\S]*?```/, '').trim() || assistantText
           : assistantText;
-        addMsg('assistant', displayText);
-        history.push({ role: 'assistant', content: assistantText });
+        if (displayText) addMsg('assistant', displayText);
+        else if (!toolCall) addMsg('assistant', assistantText || '(empty response)');
+        history.push({ role: 'assistant', content: assistantText || JSON.stringify(toolCall || {}) });
         if (actionCount >= ACTION_HARD_CAP) addNote('⚠️ Action limit reached for this turn.');
         break;
       }
@@ -334,16 +356,19 @@ async function sendMessage() {
       const prose = assistantText.replace(/```json[\s\S]*?```/, '').trim();
       if (prose) addMsg('assistant', prose);
 
-      // Ask user to approve the action
+      // Ask user to approve the action — same pageAction path for native + fence
       const approved = await showApprovalCard(toolCall);
       if (!approved) {
-        history.push({ role: 'assistant', content: assistantText });
+        history.push({
+          role: 'assistant',
+          content: assistantText || `[tool request: ${toolCall.tool}]`,
+        });
         history.push({ role: 'user', content: '[User skipped that action. Continue without it.]' });
         addNote('Action skipped.');
         break;
       }
 
-      // Execute
+      // Execute via existing pageAction flow (registry-gated)
       actionCount++;
       const actionResult = await browser.runtime.sendMessage({
         action: 'pageAction',
@@ -355,7 +380,10 @@ async function sendMessage() {
       addNote(`↳ ${observation}`);
 
       // Feed observation back into history and loop
-      history.push({ role: 'assistant', content: assistantText });
+      history.push({
+        role: 'assistant',
+        content: assistantText || `[called ${toolCall.tool}]`,
+      });
       history.push({ role: 'user', content: `Tool result: ${observation}` });
 
       // Re-show thinking for next iteration

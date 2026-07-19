@@ -23,15 +23,29 @@ function makeJsonResponse(body, ok = true) {
   };
 }
 
-function makeFetch(responses = {}) {
-  return async (url) => {
+function makeFetch(responses = {}, capture = null) {
+  return async (url, init) => {
+    if (capture) {
+      let body = null;
+      try {
+        body = init && init.body ? JSON.parse(init.body) : null;
+      } catch (_) {
+        body = init && init.body;
+      }
+      capture.push({ url, init, body });
+    }
     for (const [pattern, handler] of Object.entries(responses)) {
       if (url.includes(pattern)) {
-        return typeof handler === 'function' ? handler(url) : handler;
+        return typeof handler === 'function' ? handler(url, init) : handler;
       }
     }
     throw new Error(`Unmocked fetch: ${url}`);
   };
+}
+
+/** deepEqual fails across vm realms (different Object.prototype); JSON-clone first. */
+function plain(v) {
+  return JSON.parse(JSON.stringify(v));
 }
 
 // ─── chat handler ─────────────────────────────────────────────────────────────
@@ -138,6 +152,276 @@ test('chat returns error when API returns non-ok status', async () => {
   });
 
   assert.ok(resp.error, 'should return error on non-ok API status');
+});
+
+// ─── T-TABS-AR-4: native function-calling + fence fallback ────────────────────
+
+test('chat with native_tools: completion tool_calls → toolCall { tool, args }', async () => {
+  const capture = [];
+  const { browser } = installBrowserMock({
+    local: {
+      settings: {
+        _provider: 'openai',
+        apiEndpoint: 'https://api.openai.com',
+        apiKey: 'sk-test',
+        model: 'gpt-4o-mini',
+      },
+    },
+  });
+
+  const mockFetch = makeFetch(
+    {
+      '/v1/chat/completions': makeJsonResponse({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  id: 'call_1',
+                  type: 'function',
+                  function: {
+                    name: 'list_interactive',
+                    arguments: '{}',
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    },
+    capture
+  );
+
+  const ctx = loadBackground({ browser, fetch: mockFetch });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'chat',
+    messages: [{ role: 'user', content: 'What can I click?' }],
+  });
+
+  assert.equal(resp.error, undefined, `unexpected error: ${resp.error}`);
+  assert.ok(resp.toolCall, 'should return toolCall from native tool_calls');
+  assert.equal(resp.toolCall.tool, 'list_interactive');
+  assert.deepEqual(plain(resp.toolCall.args), {});
+  assert.ok(Array.isArray(resp.toolCalls));
+  assert.equal(resp.toolCalls.length, 1);
+  assert.equal(resp.toolCalls[0].id, 'call_1');
+
+  // Request body must include tools + tool_choice
+  assert.ok(capture.length >= 1, 'fetch should have been called');
+  const body = capture[0].body;
+  assert.ok(Array.isArray(body.tools) && body.tools.length > 0, 'tools[] in request');
+  assert.equal(body.tool_choice, 'auto');
+  assert.equal(body.tools[0].type, 'function');
+  assert.ok(body.tools.some((t) => t.function && t.function.name === 'click'));
+});
+
+test('chat with native_tools: tool_calls with JSON args (click) parses args', async () => {
+  const { browser } = installBrowserMock({
+    local: {
+      settings: {
+        _provider: 'openrouter',
+        apiEndpoint: 'https://openrouter.ai/api',
+        apiKey: 'sk-or-test',
+        model: 'openai/gpt-4o-mini',
+        native_tools: true,
+      },
+    },
+  });
+
+  const mockFetch = makeFetch({
+    '/v1/chat/completions': makeJsonResponse({
+      choices: [
+        {
+          message: {
+            content: 'Clicking submit.',
+            tool_calls: [
+              {
+                id: 'call_click',
+                type: 'function',
+                function: {
+                  name: 'click',
+                  arguments: '{"index": 2}',
+                },
+              },
+            ],
+          },
+        },
+      ],
+    }),
+  });
+
+  const ctx = loadBackground({ browser, fetch: mockFetch });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'chat',
+    messages: [{ role: 'user', content: 'Click the third thing' }],
+  });
+
+  assert.equal(resp.toolCall.tool, 'click');
+  assert.deepEqual(plain(resp.toolCall.args), { index: 2 });
+  assert.equal(resp.content, 'Clicking submit.');
+});
+
+test('chat with tool_choice required passes through when native_tools', async () => {
+  const capture = [];
+  const { browser } = installBrowserMock({
+    local: {
+      settings: {
+        _provider: 'openai',
+        apiEndpoint: 'https://api.openai.com',
+        apiKey: 'sk-test',
+        model: 'gpt-4o-mini',
+      },
+    },
+  });
+
+  const mockFetch = makeFetch(
+    {
+      '/v1/chat/completions': makeJsonResponse({
+        choices: [
+          {
+            message: {
+              content: '',
+              tool_calls: [
+                {
+                  id: 'c1',
+                  type: 'function',
+                  function: { name: 'read_content', arguments: '{}' },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    },
+    capture
+  );
+
+  const ctx = loadBackground({ browser, fetch: mockFetch });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'chat',
+    messages: [{ role: 'user', content: 'Read the page' }],
+    tool_choice: 'required',
+  });
+
+  assert.equal(resp.toolCall.tool, 'read_content');
+  assert.equal(capture[0].body.tool_choice, 'required');
+});
+
+test('chat fence-only response still returns content (Ollama / no tool_calls)', async () => {
+  // native_tools false → no tools in body; model may still emit fenced JSON in content
+  const capture = [];
+  const fenced =
+    'I will list elements.\n```json\n{"tool": "list_interactive"}\n```';
+
+  const { browser } = installBrowserMock({
+    local: {
+      settings: {
+        _provider: 'ollama',
+        apiEndpoint: 'http://localhost:11434',
+        apiKey: '',
+        model: 'llama3.2',
+      },
+    },
+  });
+
+  const mockFetch = makeFetch(
+    {
+      '/v1/chat/completions': makeJsonResponse({
+        choices: [{ message: { content: fenced } }],
+      }),
+    },
+    capture
+  );
+
+  const ctx = loadBackground({ browser, fetch: mockFetch });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'chat',
+    messages: [{ role: 'user', content: 'List buttons' }],
+  });
+
+  assert.equal(resp.error, undefined);
+  assert.equal(resp.content, fenced);
+  assert.equal(resp.toolCall, null);
+  assert.equal(Array.isArray(resp.toolCalls) && resp.toolCalls.length, 0);
+
+  // Sidebar fence parser still extracts the tool (pure registry helper)
+  const { extractFencedToolCall } = require('../lib/tools/registry.js');
+  const parsed = extractFencedToolCall(resp.content);
+  assert.ok(parsed);
+  assert.equal(parsed.tool, 'list_interactive');
+
+  // Request must NOT include tools when native_tools is false
+  assert.ok(capture[0].body);
+  assert.equal(capture[0].body.tools, undefined, 'tools must be omitted for Ollama');
+  assert.equal(capture[0].body.tool_choice, undefined);
+});
+
+test('native_tools false skips tools in request body (explicit override)', async () => {
+  const capture = [];
+  const { browser } = installBrowserMock({
+    local: {
+      settings: {
+        _provider: 'openai',
+        apiEndpoint: 'https://api.openai.com',
+        apiKey: 'sk-test',
+        model: 'gpt-4o-mini',
+        native_tools: false, // force off even though openai heuristic is true
+      },
+    },
+  });
+
+  const mockFetch = makeFetch(
+    {
+      '/v1/chat/completions': makeJsonResponse({
+        choices: [{ message: { content: 'Hello plain.' } }],
+      }),
+    },
+    capture
+  );
+
+  const ctx = loadBackground({ browser, fetch: mockFetch });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'chat',
+    messages: [{ role: 'user', content: 'Hi' }],
+  });
+
+  assert.equal(resp.content, 'Hello plain.');
+  assert.equal(capture[0].body.tools, undefined);
+  assert.equal(capture[0].body.tool_choice, undefined);
+});
+
+test('parseNativeToolCalls pure helper maps OpenAI shape', async () => {
+  const ctx = loadBackground({
+    browser: installBrowserMock().browser,
+    fetch: makeFetch({}),
+  });
+  await ctx._ready;
+
+  const parsed = ctx.parseNativeToolCalls({
+    tool_calls: [
+      {
+        id: 'x',
+        function: { name: 'fill', arguments: '{"index":1,"value":"hi"}' },
+      },
+    ],
+  });
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].tool, 'fill');
+  assert.deepEqual(plain(parsed[0].args), { index: 1, value: 'hi' });
+  assert.equal(parsed[0].id, 'x');
 });
 
 // ─── getPageContext handler ───────────────────────────────────────────────────
