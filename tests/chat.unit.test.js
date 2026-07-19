@@ -553,6 +553,110 @@ test('pageAction unknown tool returns structured unknown_tool error', async () =
   assert.equal(resp.tool, 'hack_the_planet');
 });
 
+// ─── T-TABS-INSPECT-1: inspect_tab alias pageAction contract ──────────────────
+
+test('pageAction inspect_tab resolves via registry and returns content-script observation', async () => {
+  const actionResult = {
+    ok: true,
+    observation: 'Page: Example Domain — https://example.com/\n\nExample Domain body text.',
+    title: 'Example Domain',
+    url: 'https://example.com/',
+  };
+
+  const { browser } = installBrowserMock({
+    tabs: [{ id: 11, title: 'Example Domain', url: 'https://example.com/', active: true }],
+    extractedText: actionResult,
+  });
+
+  const ctx = loadBackground({ browser });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'pageAction',
+    tool: 'inspect_tab',
+    args: {},
+  });
+
+  assert.equal(resp.ok, true);
+  assert.ok(resp.observation.includes('Page:'), 'title+url line required');
+  assert.ok(resp.observation.includes('https://example.com/'));
+});
+
+test('pageAction read_content still works after inspect alias registration', async () => {
+  const actionResult = {
+    ok: true,
+    observation: 'Page: News — https://news.example/\n\nHeadline text here.',
+  };
+
+  const { browser } = installBrowserMock({
+    tabs: [{ id: 12, title: 'News', url: 'https://news.example/', active: true }],
+    extractedText: actionResult,
+  });
+
+  const ctx = loadBackground({ browser });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'pageAction',
+    tool: 'read_content',
+    args: {},
+  });
+
+  assert.equal(resp.ok, true);
+  assert.ok(resp.observation.startsWith('Page:'));
+});
+
+// ─── T-TABS-INSPECT-2: inspect_tab_screenshot via captureVisibleTab ───────────
+
+test('pageAction inspect_tab_screenshot returns data URL image + title/url', async () => {
+  const dataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  const { browser } = installBrowserMock({
+    tabs: [
+      {
+        id: 13,
+        title: 'Visible Tab',
+        url: 'https://visible.example/path',
+        active: true,
+        windowId: 1,
+      },
+    ],
+    screenshot: dataUrl,
+  });
+
+  const ctx = loadBackground({ browser });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'pageAction',
+    tool: 'inspect_tab_screenshot',
+    args: {},
+  });
+
+  assert.equal(resp.ok, true);
+  assert.equal(typeof resp.image_url, 'string');
+  assert.ok(resp.image_url.startsWith('data:image/'), `expected data URL, got: ${String(resp.image_url).slice(0, 40)}`);
+  assert.ok(resp.observation.includes('Visible Tab'), `got: ${resp.observation}`);
+  assert.ok(resp.observation.includes('https://visible.example/path'));
+  assert.equal(resp.title, 'Visible Tab');
+  assert.equal(resp.url, 'https://visible.example/path');
+});
+
+test('pageAction inspect_tab_screenshot errors when no active tab', async () => {
+  const { browser } = installBrowserMock({ tabs: [] });
+
+  const ctx = loadBackground({ browser });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'pageAction',
+    tool: 'inspect_tab_screenshot',
+    args: {},
+  });
+
+  assert.ok(resp.error, 'should error with no active tab');
+});
+
 // ─── Ollama contract regression ───────────────────────────────────────────────
 // These tests verify the SUCCESS paths (failure paths already covered in messages.unit.test.js).
 // Regression goal: consumers MUST read result.detected / result.ok, never result.status.

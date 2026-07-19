@@ -131,10 +131,11 @@ async function refreshToolCatalog() {
   } catch (err) {
     logger.warn('refreshToolCatalog failed', err);
   }
-  // Offline / handler-missing fallback: known non-vision tools only
+  // Offline / handler-missing fallback: known non-vision tools only (no screenshot)
   const fallback = [
     { id: 'list_interactive', description: 'List visible interactive elements on the current page.' },
     { id: 'read_content', description: 'Read the main readable text of the current page.' },
+    { id: 'inspect_tab', description: 'Inspect current tab (title, URL, capped readable text). Same as read_content.' },
     { id: 'click', description: 'Click an interactive element by index.', parameters: { properties: { index: { type: 'integer' } } } },
     { id: 'fill', description: 'Fill an input by index.', parameters: { properties: { index: { type: 'integer' }, value: { type: 'string' } } } },
     { id: 'scroll', description: 'Scroll the page.', parameters: { properties: { direction: { type: 'string' }, pixels: { type: 'integer' } } } },
@@ -196,8 +197,8 @@ function buildMessages(userText, catalogOverride) {
     'or',
     '```json\n{"tool": "click", "args": {"index": 2}}\n```',
     catalogSection,
-    'If "Use this page" is off, you have NO information about the current page — not its title, URL, or content — until you call a page-read tool from the catalog above (e.g. list_interactive or read_content when available).',
-    'If page context IS provided below, you already have the content; do not call read_content again for the same question.',
+    'If "Use this page" is off, you have NO information about the current page — not its title, URL, or content — until you call a page-read tool from the catalog above (e.g. list_interactive, read_content, or inspect_tab when available).',
+    'If page context IS provided below, you already have the content; do not call read_content/inspect_tab again for the same question.',
     'For general conversation unrelated to the current page, no tool call is needed.',
     'Never guess or state a specific site name, URL, or page content you have not actually been given — say plainly that you do not know, or call the appropriate tool to find out.',
     'Only use tools listed in Available tools above — do not invent tool names.',
@@ -320,14 +321,19 @@ function canAutoRunMustTool(toolId) {
     const def = getTool(toolId);
     if (def) return !def.approval_required && def.side_effect === 'read';
   }
-  return toolId === 'read_content' || toolId === 'list_interactive';
+  return (
+    toolId === 'read_content' ||
+    toolId === 'inspect_tab' ||
+    toolId === 'inspect_tab_screenshot' ||
+    toolId === 'list_interactive'
+  );
 }
 
 /**
  * Project a tool result: full/capped text for model history, short note for UI.
  * @param {string} toolId
  * @param {object|string} raw
- * @returns {{ modelMessage: string, userVisible: string|null }}
+ * @returns {{ modelMessage: string, userVisible: string|null, imageUrl?: string }}
  */
 function projectToolResult(toolId, raw) {
   if (typeof dispatchToolResult === 'function') {
@@ -337,7 +343,51 @@ function projectToolResult(toolId, raw) {
   const observation =
     (raw && typeof raw === 'object' && (raw.observation || (raw.error ? `Error: ${raw.error}` : null))) ||
     (typeof raw === 'string' ? raw : 'Done.');
-  return { modelMessage: String(observation), userVisible: `↳ ${observation}` };
+  /** @type {{ modelMessage: string, userVisible: string|null, imageUrl?: string }} */
+  const out = { modelMessage: String(observation), userVisible: `↳ ${observation}` };
+  if (raw && typeof raw === 'object' && typeof raw.image_url === 'string' && raw.image_url) {
+    out.imageUrl = raw.image_url;
+  }
+  return out;
+}
+
+/**
+ * Whether the current catalog allows multimodal image attach for this tool.
+ * Vision tools only appear when profile has image_in (T-TABS-AR-3); never attach
+ * images for text-only catalogs even if the raw result carries image_url.
+ * @param {string} toolId
+ * @returns {boolean}
+ */
+function catalogAllowsImageAttach(toolId) {
+  if (!toolId) return false;
+  const tools = toolCatalogCache && Array.isArray(toolCatalogCache.tools)
+    ? toolCatalogCache.tools
+    : [];
+  const def = tools.find((t) => t && t.id === toolId);
+  if (!def) return false;
+  if (Array.isArray(def.tags) && def.tags.includes('vision')) return true;
+  return toolId === 'inspect_tab_screenshot';
+}
+
+/**
+ * Build history user message content for a tool result.
+ * Vision results become OpenAI-style multimodal content parts (T-TABS-INSPECT-2 / AR-4).
+ * Text-only profiles: string only (shapeMessagesForProfile is a second safety net).
+ *
+ * @param {string} toolId
+ * @param {{ modelMessage: string, imageUrl?: string }} projected
+ * @returns {string|object[]}
+ */
+function toolResultHistoryContent(toolId, projected) {
+  const text = `Tool result: ${projected.modelMessage || ''}`;
+  const imageUrl = projected && projected.imageUrl;
+  if (imageUrl && catalogAllowsImageAttach(toolId)) {
+    return [
+      { type: 'text', text },
+      { type: 'image_url', image_url: { url: imageUrl } },
+    ];
+  }
+  return text;
 }
 
 /**
@@ -381,6 +431,7 @@ async function runMustRunTools(mustRun, actionCount) {
     }
 
     // Result bus: model gets full/capped obs; user gets short system note (T-TABS-AR-6)
+    // Multimodal: vision tools may attach image_url as content parts (T-TABS-INSPECT-2)
     const projected = projectToolResult(toolId, actionResult);
     if (projected.userVisible) addNote(projected.userVisible);
 
@@ -390,7 +441,7 @@ async function runMustRunTools(mustRun, actionCount) {
     });
     history.push({
       role: 'user',
-      content: `Tool result: ${projected.modelMessage}`,
+      content: toolResultHistoryContent(toolId, projected),
     });
   }
   return count;
@@ -512,6 +563,7 @@ async function sendMessage() {
       });
 
       // Result bus: model full/capped; user short note — never dump full text as bubble
+      // Multimodal: vision tools attach image parts when catalog allows (T-TABS-INSPECT-2)
       const projected = projectToolResult(toolCall.tool, actionResult);
       if (projected.userVisible) addNote(projected.userVisible);
 
@@ -520,7 +572,10 @@ async function sendMessage() {
         role: 'assistant',
         content: assistantText || `[called ${toolCall.tool}]`,
       });
-      history.push({ role: 'user', content: `Tool result: ${projected.modelMessage}` });
+      history.push({
+        role: 'user',
+        content: toolResultHistoryContent(toolCall.tool, projected),
+      });
 
       // Re-show thinking for next iteration
       const t2 = addThinking();

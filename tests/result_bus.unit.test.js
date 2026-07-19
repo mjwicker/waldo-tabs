@@ -162,8 +162,12 @@ test('summarizeForUser never returns multi-kb dumps for read_content', () => {
 
 test('approval matrix: read tools soft-auto; act requires hard approval', () => {
   assert.equal(requiresApproval('read_content'), false);
+  assert.equal(requiresApproval('inspect_tab'), false);
+  assert.equal(requiresApproval('inspect_tab_screenshot'), false);
   assert.equal(requiresApproval('list_interactive'), false);
   assert.equal(canSoftAutoRun('read_content'), true);
+  assert.equal(canSoftAutoRun('inspect_tab'), true);
+  assert.equal(canSoftAutoRun('inspect_tab_screenshot'), true);
   assert.equal(canSoftAutoRun('list_interactive'), true);
 
   assert.equal(requiresApproval('click'), true);
@@ -171,6 +175,31 @@ test('approval matrix: read tools soft-auto; act requires hard approval', () => 
   assert.equal(requiresApproval('scroll'), true);
   assert.equal(canSoftAutoRun('click'), false);
   assert.equal(canSoftAutoRun('fill'), false);
+});
+
+test('inspect_tab user summary matches read_content shape', () => {
+  const raw = {
+    ok: true,
+    observation: 'Page: Docs — https://docs.example/\n\nSome content.',
+  };
+  const a = dispatchToolResult('inspect_tab', raw);
+  const b = dispatchToolResult('read_content', raw);
+  assert.equal(a.userVisible, b.userVisible);
+  assert.match(a.userVisible, /📄 Read page/);
+});
+
+test('inspect_tab_screenshot projects short user note + imageUrl for multimodal', () => {
+  const dataUrl = 'data:image/png;base64,FAKE';
+  const { modelMessage, userVisible, imageUrl } = dispatchToolResult('inspect_tab_screenshot', {
+    ok: true,
+    observation: 'Page: Visible Tab — https://visible.example/\n\n[screenshot attached as image]',
+    image_url: dataUrl,
+  });
+  assert.match(userVisible, /📷 Screenshot/);
+  assert.ok(userVisible.includes('Visible Tab') || userVisible.includes('Screenshot'));
+  assert.ok(!userVisible.includes('data:image'), 'user note must not dump data URL');
+  assert.ok(modelMessage.includes('Page:'));
+  assert.equal(imageUrl, dataUrl);
 });
 
 test('approval matrix aligns with registry approval_required flags', () => {

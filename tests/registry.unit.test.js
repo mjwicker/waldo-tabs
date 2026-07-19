@@ -20,20 +20,46 @@ const {
 const EXPECTED_IDS = [
   'list_interactive',
   'read_content',
+  'inspect_tab',
+  'inspect_tab_screenshot',
   'click',
   'fill',
   'scroll',
 ];
 
-test('registry completeness: all five tools present', () => {
+test('registry completeness: all tools present (incl. inspect aliases)', () => {
   const tools = allTools();
-  assert.equal(tools.length, 5, `expected 5 tools, got ${tools.length}`);
+  assert.equal(tools.length, EXPECTED_IDS.length, `expected ${EXPECTED_IDS.length} tools, got ${tools.length}`);
   for (const id of EXPECTED_IDS) {
     assert.ok(TOOLS[id], `missing TOOLS.${id}`);
     const t = getTool(id);
     assert.ok(t, `getTool(${id}) should return a def`);
     assert.equal(t.id, id);
   }
+});
+
+test('inspect_tab is read alias of read_content (T-TABS-INSPECT-1)', () => {
+  const alias = getTool('inspect_tab');
+  const primary = getTool('read_content');
+  assert.ok(alias);
+  assert.ok(primary);
+  assert.equal(alias.side_effect, 'read');
+  assert.equal(alias.approval_required, false);
+  assert.ok(alias.tags.includes('page'));
+  assert.ok(alias.tags.includes('read'));
+  assert.ok(!alias.tags.includes('vision'));
+  assert.equal(alias.alias_of, 'read_content');
+  assert.deepEqual(alias.parameters, primary.parameters);
+});
+
+test('inspect_tab_screenshot is vision-tagged read tool (T-TABS-INSPECT-2)', () => {
+  const shot = getTool('inspect_tab_screenshot');
+  assert.ok(shot);
+  assert.equal(shot.side_effect, 'read');
+  assert.equal(shot.approval_required, false);
+  assert.ok(shot.tags.includes('vision'));
+  assert.ok(shot.tags.includes('page'));
+  assert.ok(shot.tags.includes('read'));
 });
 
 test('schema shape: each tool has id, description, parameters, tags, side_effect, approval_required', () => {
@@ -70,6 +96,8 @@ test('act tools require approval; read tools do not', () => {
   assert.equal(getTool('list_interactive').approval_required, false);
   assert.equal(getTool('read_content').side_effect, 'read');
   assert.equal(getTool('read_content').approval_required, false);
+  assert.equal(getTool('inspect_tab').approval_required, false);
+  assert.equal(getTool('inspect_tab_screenshot').approval_required, false);
   assert.equal(getTool('click').side_effect, 'act');
   assert.equal(getTool('click').approval_required, true);
   assert.equal(getTool('fill').side_effect, 'act');
@@ -90,7 +118,11 @@ test('toOpenAITools non-empty for act tools', () => {
     assert.equal(entry.function.parameters.type, 'object');
   }
   const allExport = toOpenAITools();
-  assert.equal(allExport.length, 5);
+  assert.equal(allExport.length, EXPECTED_IDS.length);
+  const names = allExport.map((e) => e.function.name);
+  assert.ok(names.includes('inspect_tab'));
+  assert.ok(names.includes('inspect_tab_screenshot'));
+  assert.ok(names.includes('read_content'));
 });
 
 test('getTool unknown returns null', () => {

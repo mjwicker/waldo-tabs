@@ -36,18 +36,39 @@
   // Called by background.js via executeScript after user approves each action.
   // All return a plain observation string so the model can reason about the result.
 
+  /** Default cap for on-demand page read / inspect_tab (T-TABS-INSPECT-1). */
+  const READ_CONTENT_MAX = 4000;
+
+  /**
+   * Shared handler for read_content and inspect_tab alias.
+   * Always returns title + URL; body is capped Readability (or innerText) text.
+   */
+  async function buildPageReadResult(maxLength) {
+    const cap = typeof maxLength === 'number' && maxLength > 0 ? maxLength : READ_CONTENT_MAX;
+    const article = await window._waldoTabsExtract({ maxLength: cap });
+    const title = (article && article.title) || document.title || '(no title)';
+    const label = article && article.byline ? `${title} (by ${article.byline})` : title;
+    const url = location.href || '';
+    const bodyRaw = article && article.content != null ? String(article.content) : '';
+    const body = bodyRaw.trim()
+      ? bodyRaw.substring(0, cap)
+      : '(no readable content found on this page)';
+    return {
+      ok: true,
+      observation: `Page: ${label} — ${url}\n\n${body}`,
+      title,
+      url,
+    };
+  }
+
   window._waldoTabsAction = async function (tool, args) {
-    if (tool === 'read_content') {
+    // T-TABS-INSPECT-1: inspect_tab is a registry alias of read_content
+    if (tool === 'read_content' || tool === 'inspect_tab') {
       // On-demand page reading for the agentic loop — separate from the "Use this page"
       // toggle (which proactively injects content into every turn). Lets the model answer
       // "what does this page say" even when that toggle is off, instead of only ever
       // seeing interactive-element labels via list_interactive.
-      const article = await window._waldoTabsExtract({ maxLength: 4000 });
-      const label = article.byline ? `${article.title} (by ${article.byline})` : (article.title || '(no title)');
-      return {
-        ok: true,
-        observation: `Page: ${label} — ${location.href}\n\n${article.content || '(no readable content found on this page)'}`
-      };
+      return buildPageReadResult(READ_CONTENT_MAX);
     }
 
     if (tool === 'list_interactive') {
@@ -111,7 +132,12 @@
       return { ok: true, observation: `Scrolled ${dir} by ${delta}px` };
     }
 
-    return { ok: false, observation: `Unknown tool: ${tool}. Available: read_content, list_interactive, click, fill, scroll` };
+    return {
+      ok: false,
+      observation:
+        `Unknown tool: ${tool}. Available: read_content, inspect_tab, list_interactive, click, fill, scroll` +
+        ' (screenshot tools run in the background, not the content script)',
+    };
   };
 
   window._waldoTabsQuickExtract = function (maxLength = 4000) {

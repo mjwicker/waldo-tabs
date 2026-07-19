@@ -257,6 +257,48 @@ if (jsdom) {
     const result = await window._waldoTabsAction('read_content', {});
 
     assert.ok(result.observation.includes('(no readable content found on this page)'));
+    // title + url always present even with empty body
+    assert.ok(result.observation.startsWith('Page: Blank — https://example.com/blank'));
+  });
+
+  // ── T-TABS-INSPECT-1: inspect_tab alias ─────────────────────────────────────
+
+  test('inspect_tab is same handler as read_content (title + url + body)', async () => {
+    const window = makeActionContext(
+      `<title>Alias Page</title><body><p>placeholder</p></body>`,
+      'https://example.com/alias'
+    );
+    Object.defineProperty(window.document.body, 'innerText', {
+      value: 'Readable body for inspect_tab alias test.\n'.repeat(2),
+      configurable: true,
+    });
+
+    const viaAlias = await window._waldoTabsAction('inspect_tab', {});
+    const viaRead = await window._waldoTabsAction('read_content', {});
+
+    assert.ok(viaAlias.ok);
+    assert.ok(viaRead.ok);
+    assert.equal(viaAlias.observation, viaRead.observation);
+    assert.ok(viaAlias.observation.startsWith('Page: Alias Page — https://example.com/alias'));
+    assert.ok(viaAlias.observation.includes('Readable body for inspect_tab'));
+  });
+
+  test('read_content / inspect_tab cap body length', async () => {
+    const window = makeActionContext(
+      `<title>Long</title><body><p>x</p></body>`,
+      'https://example.com/long'
+    );
+    const huge = 'A'.repeat(10000);
+    Object.defineProperty(window.document.body, 'innerText', {
+      value: huge,
+      configurable: true,
+    });
+
+    const result = await window._waldoTabsAction('inspect_tab', {});
+    // Observation = "Page: …\n\n" + body; body itself must be capped ≤ 4000
+    const bodyPart = result.observation.split('\n\n').slice(1).join('\n\n');
+    assert.ok(bodyPart.length <= 4000, `body length ${bodyPart.length} should be ≤ 4000`);
+    assert.ok(result.observation.startsWith('Page: Long — https://example.com/long'));
   });
 } else {
   test('list_interactive page-identity tests skipped — install jsdom: npm install --save-dev jsdom', () => {

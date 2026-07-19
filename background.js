@@ -269,6 +269,8 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
   // ── pageAction — execute a single primitive on the active tab ────────────────
   // sidebar.js sends { action: 'pageAction', tool, args } after user approves.
   // Tool ids resolve via lib/tools/registry.js only (T-TABS-AR-1).
+  // Vision tools (inspect_tab_screenshot) run here via captureVisibleTab (T-TABS-INSPECT-2);
+  // text/DOM tools run in content.js via _waldoTabsAction (T-TABS-INSPECT-1 aliases included).
   if (message.action === 'pageAction') {
     try {
       const { tool, args } = message;
@@ -280,10 +282,35 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
       if (!tab?.id) return { error: 'No active tab' };
 
+      // Background-owned screenshot capture (same API as hibernate path)
+      if (def.id === 'inspect_tab_screenshot') {
+        try {
+          const dataUrl = await browser.tabs.captureVisibleTab(tab.windowId, {
+            format: 'png',
+            quality: 75,
+          });
+          const title = tab.title || '(no title)';
+          const url = tab.url || '';
+          return {
+            ok: true,
+            observation: `Page: ${title} — ${url}\n\n[screenshot attached as image]`,
+            image_url: dataUrl,
+            title,
+            url,
+          };
+        } catch (capErr) {
+          return {
+            error: capErr && capErr.message ? capErr.message : 'Screenshot capture failed',
+            tool: def.id,
+          };
+        }
+      }
+
+      // Content-script tools: pass registry id (inspect_tab handled as read_content alias in content.js)
       const result = await browser.scripting.executeScript({
         target: { tabId: tab.id },
         func: (t, a) => {
-          // All primitives are defined in content.js via window._waldoTabsAction
+          // All text/DOM primitives are defined in content.js via window._waldoTabsAction
           if (typeof window._waldoTabsAction !== 'function') {
             return { error: 'Content script not loaded. Try refreshing the page.' };
           }

@@ -22,8 +22,8 @@ const {
 const { installBrowserMock } = require('./helpers/browserMock');
 const { loadBackground, sendMessage } = require('./helpers/loadBackground');
 
-/** Synthetic vision tool — not in the live registry yet (INSPECT-2). */
-const SCREENSHOT_TOOL = {
+/** Live registry vision tool (T-TABS-INSPECT-2) — also used as synthetic override. */
+const SCREENSHOT_TOOL = TOOLS.inspect_tab_screenshot || {
   id: 'inspect_tab_screenshot',
   description: 'Capture a screenshot of the visible tab for multimodal models.',
   parameters: { type: 'object', properties: {}, additionalProperties: false },
@@ -61,36 +61,44 @@ test('catalog non-empty for normal text-only profile (current registry)', () => 
   const ids = cat.map((t) => t.id);
   assert.ok(ids.includes('list_interactive'));
   assert.ok(ids.includes('read_content'));
+  assert.ok(ids.includes('inspect_tab'), 'text inspect alias always available');
   assert.ok(ids.includes('click'));
   assert.ok(ids.includes('fill'));
   assert.ok(ids.includes('scroll'));
+  assert.ok(!ids.includes('inspect_tab_screenshot'), 'vision tool excluded for text-only');
 });
 
 test('catalog non-empty for vision profile', () => {
   const cat = catalogFor(VISION_PROFILE);
   assert.ok(cat.length > 0);
   assert.equal(cat.length, allTools().length);
+  const ids = cat.map((t) => t.id);
+  assert.ok(ids.includes('inspect_tab_screenshot'), 'vision profile gets screenshot tool');
+  assert.ok(ids.includes('inspect_tab'));
 });
 
 test('text-only profile excludes screenshot/vision tool ids even if registered', () => {
-  const registryPlusVision = allTools().concat([SCREENSHOT_TOOL]);
+  // Registry already includes inspect_tab_screenshot; also test extra alias id
+  const registryPlusVision = allTools().concat([
+    { ...SCREENSHOT_TOOL, id: 'screenshot' },
+  ]);
   const cat = catalogFor(TEXT_ONLY_PROFILE, registryPlusVision);
   const ids = cat.map((t) => t.id);
   assert.ok(!ids.includes('inspect_tab_screenshot'), 'vision tool must be filtered out');
   assert.ok(!ids.includes('screenshot'));
   // act/read still present
   assert.ok(ids.includes('list_interactive'));
+  assert.ok(ids.includes('inspect_tab'));
   assert.ok(ids.includes('click'));
   assert.ok(cat.every((t) => !isVisionTool(t)));
 });
 
 test('vision profile includes vision tools when registered', () => {
-  const registryPlusVision = allTools().concat([SCREENSHOT_TOOL]);
-  const cat = catalogFor(VISION_PROFILE, registryPlusVision);
+  const cat = catalogFor(VISION_PROFILE, allTools());
   const ids = cat.map((t) => t.id);
   assert.ok(ids.includes('inspect_tab_screenshot'), 'vision tool allowed for image profile');
   assert.ok(ids.includes('list_interactive'));
-  assert.equal(cat.length, registryPlusVision.length);
+  assert.equal(cat.length, allTools().length);
 });
 
 test('vision tag alone is enough to exclude on text-only (even unknown id)', () => {
