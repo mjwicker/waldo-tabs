@@ -55,7 +55,7 @@ const { loadBackground, sendMessage } = require('./helpers/loadBackground');
 ## Commit Convention
 - Format: `vX.Y.Z - Short description`
 - Independent git repo — not part of WaldoAI versioning
-- Co-authored commits: `Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>`
+- Co-authored commits: `Co-Authored-By: Claude <noreply@anthropic.com>`
 
 ### Before Every Commit
 1. Update `Wiki/projects/waldo-tabs/changelog.md` — new entry at top (ADDED/FIXED/CHANGED/REMOVED + WHY); explain why changes were made, not just what changed
