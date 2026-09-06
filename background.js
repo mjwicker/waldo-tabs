@@ -236,6 +236,17 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
         toolCalls: Array.isArray(result.toolCalls) ? result.toolCalls : [],
       };
     } catch (err) {
+      logger.error('chat: model call failed', err);
+      const settingsData = await browser.storage.local.get('settings').catch(() => ({}));
+      const s = settingsData.settings || {};
+      await emitEvent('API_FAIL', {
+        job: 'chat',
+        severity: 'ERROR',
+        message: String(err && err.message ? err.message : err).slice(0, 200),
+        error_class: err && err.name ? err.name : 'Error',
+        provider: s._provider || '',
+        model: s.model || '',
+      });
       return { error: err.message };
     }
   }
@@ -262,6 +273,13 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
         content: result[0]?.result || ''
       };
     } catch (err) {
+      logger.error('getPageContext: extraction failed', err);
+      await emitEvent('API_FAIL', {
+        job: 'getPageContext',
+        severity: 'ERROR',
+        message: String(err && err.message ? err.message : err).slice(0, 200),
+        error_class: err && err.name ? err.name : 'Error',
+      });
       return { error: err.message };
     }
   }
@@ -320,6 +338,14 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
       });
       return result[0]?.result || { error: 'No result' };
     } catch (err) {
+      logger.error('pageAction: tool execution failed', message.tool, err);
+      await emitEvent('API_FAIL', {
+        job: 'pageAction',
+        severity: 'ERROR',
+        message: String(err && err.message ? err.message : err).slice(0, 200),
+        error_class: err && err.name ? err.name : 'Error',
+        tool: message.tool || '',
+      });
       return { error: err.message };
     }
   }
@@ -522,18 +548,28 @@ async function callModel(messages, settings, opts = {}) {
     body.tool_choice = choice || 'auto';
   }
 
-  const resp = await fetch(`${settings.apiEndpoint}/v1/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(settings.apiKey ? { 'Authorization': `Bearer ${settings.apiKey}` } : {})
-    },
-    body: JSON.stringify(body)
-  });
-  if (!resp.ok) throw new Error(`API error ${resp.status}`);
-  const data = await resp.json();
-  const message = data.choices?.[0]?.message || {};
-  const structured = structuredFromMessage(message);
+  const requestOnce = async () => {
+    const resp = await fetch(`${settings.apiEndpoint}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(settings.apiKey ? { 'Authorization': `Bearer ${settings.apiKey}` } : {})
+      },
+      body: JSON.stringify(body)
+    });
+    if (!resp.ok) throw new Error(`API error ${resp.status}`);
+    const data = await resp.json();
+    const message = data.choices?.[0]?.message || {};
+    return structuredFromMessage(message);
+  };
+
+  // Some fast/cheap models (e.g. GLM Flash variants) occasionally return a
+  // completion with neither content nor a tool call under load. That's a
+  // provider-side hiccup, not a request problem, so retry once before giving up.
+  let structured = await requestOnce();
+  if (!structured.content && !structured.toolCalls.length) {
+    structured = await requestOnce();
+  }
 
   if (!structured.content && !structured.toolCalls.length) {
     throw new Error('Empty response from model');
@@ -685,7 +721,12 @@ function defaultSettings() {
     apiKey: '',
     model: agentModel,
     idleMinutes: 30,
-    autoOptimize: false
+    autoOptimize: false,
+    // Per-turn tool-call ceiling — a cost/runaway-loop backstop, not a normal-task
+    // limit. Legitimate multi-step work can need 20-40+ distinct calls; this only
+    // needs to catch genuinely pathological behavior. See the loop-repeat guard in
+    // sidebar.js for the actual "is this stuck" signal (2026-09-06).
+    maxActionsPerTurn: 40
   };
 }
 

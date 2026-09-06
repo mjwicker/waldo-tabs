@@ -15,7 +15,8 @@ if (typeof WaldoTabsLogger === 'undefined') {
 
 const logger = new WaldoTabsLogger('sidebar');
 
-const ACTION_HARD_CAP = 8; // max tool calls per turn
+const DEFAULT_MAX_ACTIONS_PER_TURN = 40; // cost/runaway-loop backstop, not a normal-task limit
+const REPEAT_HOOK_THRESHOLD = 3; // identical tool+args this many times in a row = stuck
 
 const transcript = document.getElementById('transcript');
 const chatInput  = document.getElementById('chatInput');
@@ -63,10 +64,33 @@ function addNote(text) {
   transcript.scrollTop = transcript.scrollHeight;
 }
 
+// ─── Messaging to background (retry on service-worker wake race) ──────────────
+// MV3 unloads the background service worker after idle time; a message sent in
+// the moment it's respawning can land with nothing listening yet and reject with
+// "Could not establish connection. Receiving end does not exist." That's transient
+// by nature (the sendMessage call itself is what wakes the worker back up), so one
+// retry after a short delay clears it instead of surfacing a dead-end error to chat.
+
+function isTransientConnectionError(err) {
+  const msg = err && err.message ? err.message : String(err);
+  return /Receiving end does not exist|Could not establish connection/i.test(msg);
+}
+
+async function sendToBackground(msg) {
+  try {
+    return await browser.runtime.sendMessage(msg);
+  } catch (err) {
+    if (!isTransientConnectionError(err)) throw err;
+    logger.warn('sendToBackground: retrying after transient connection error', msg.action);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return await browser.runtime.sendMessage(msg);
+  }
+}
+
 // ─── Provider badge ───────────────────────────────────────────────────────────
 
 async function refreshProviderChip() {
-  const settings = await browser.runtime.sendMessage({ action: 'getSettings' });
+  const settings = await sendToBackground({ action: 'getSettings' });
   const chip = document.getElementById('providerChip');
   const names = {
     openrouter: 'OpenRouter', ollama: 'Ollama', openai: 'OpenAI',
@@ -92,7 +116,7 @@ document.getElementById('settingsLink').addEventListener('click', (e) => {
 usePageCtx.addEventListener('change', async () => {
   if (usePageCtx.checked) {
     pageCtxTitle.textContent = 'Loading…';
-    const result = await browser.runtime.sendMessage({ action: 'getPageContext' });
+    const result = await sendToBackground({ action: 'getPageContext' });
     if (result.error) {
       pageCtxTitle.textContent = '';
       addNote(`⚠️ Could not read page: ${result.error}`);
@@ -118,7 +142,7 @@ usePageCtx.addEventListener('change', async () => {
  */
 async function refreshToolCatalog() {
   try {
-    const resp = await browser.runtime.sendMessage({ action: 'getToolCatalog' });
+    const resp = await sendToBackground({ action: 'getToolCatalog' });
     if (resp && !resp.error && Array.isArray(resp.tools)) {
       toolCatalogCache = {
         tools: resp.tools,
@@ -303,7 +327,12 @@ function showApprovalCard(toolCall) {
  */
 function planThisTurn(userText) {
   if (typeof planTurn === 'function') {
-    return planTurn(userText, { pageContext });
+    // "Mid-task" = a tool call already happened this conversation — makes a bare
+    // "ok"/"yeah"/"perfect" mean "keep going" instead of "end of topic" (T-TABS: 2026-09-05).
+    const midTask = history.some(
+      (m) => typeof m.content === 'string' && m.content.startsWith('[called ')
+    );
+    return planTurn(userText, { pageContext, midTask });
   }
   return { must_run: [], tool_choice: 'auto', intent: 'general' };
 }
@@ -391,16 +420,35 @@ function toolResultHistoryContent(toolId, projected) {
 }
 
 /**
+ * Pure repeat-loop check: is this tool call identical to the immediately preceding
+ * one(s)? A legitimate long task looks like many DISTINCT calls, so only exact
+ * repeats trigger this — never penalizes real multi-step progress (2026-09-06).
+ *
+ * @param {{ tool: string, args?: object }} toolCall
+ * @param {string|null} lastCallSignature  signature from the previous iteration
+ * @param {number} repeatCount             consecutive-repeat count so far
+ * @returns {{ signature: string, repeatCount: number, status: 'ok'|'hook'|'stop' }}
+ */
+function checkRepeatGuard(toolCall, lastCallSignature, repeatCount) {
+  const signature = `${toolCall.tool}:${JSON.stringify(toolCall.args || {})}`;
+  const nextCount = signature === lastCallSignature ? repeatCount + 1 : 1;
+  const status =
+    nextCount > REPEAT_HOOK_THRESHOLD ? 'stop' : nextCount === REPEAT_HOOK_THRESHOLD ? 'hook' : 'ok';
+  return { signature, repeatCount: nextCount, status };
+}
+
+/**
  * Run host pre-tools from the intent plan; inject observations into history.
  * @param {string[]} mustRun
  * @param {number} actionCount
+ * @param {number} maxActions
  * @returns {Promise<number>} updated actionCount
  */
-async function runMustRunTools(mustRun, actionCount) {
+async function runMustRunTools(mustRun, actionCount, maxActions) {
   const list = Array.isArray(mustRun) ? mustRun : [];
   let count = actionCount;
   for (const toolId of list) {
-    if (count >= ACTION_HARD_CAP) break;
+    if (count >= maxActions) break;
     if (!toolId || typeof toolId !== 'string') continue;
     if (!canAutoRunMustTool(toolId)) {
       // Act obligations are not auto-forced here — leave to model + approval card
@@ -420,7 +468,7 @@ async function runMustRunTools(mustRun, actionCount) {
     addNote(`↳ Running ${toolId}…`);
     let actionResult;
     try {
-      actionResult = await browser.runtime.sendMessage({
+      actionResult = await sendToBackground({
         action: 'pageAction',
         tool: toolId,
         args: {},
@@ -462,17 +510,25 @@ async function sendMessage() {
 
   const thinking = addThinking();
   let actionCount = 0;
+  let lastCallSignature = null;
+  let repeatCount = 0;
   /** @type {{ must_run: string[], tool_choice: string, intent: string }} */
   let turnPlan = { must_run: [], tool_choice: 'auto', intent: 'general' };
 
   try {
+    const settings = await sendToBackground({ action: 'getSettings' });
+    const maxActions =
+      settings && Number.isFinite(settings.maxActionsPerTurn) && settings.maxActionsPerTurn > 0
+        ? settings.maxActionsPerTurn
+        : DEFAULT_MAX_ACTIONS_PER_TURN;
+
     // Profile-gated tool list for this turn (T-TABS-AR-3)
     await refreshToolCatalog();
 
     // Host obligation router: page-grounded asks pre-run read_content (T-TABS-AR-5)
     turnPlan = planThisTurn(userText);
     if (turnPlan.must_run && turnPlan.must_run.length) {
-      actionCount = await runMustRunTools(turnPlan.must_run, actionCount);
+      actionCount = await runMustRunTools(turnPlan.must_run, actionCount, maxActions);
     }
 
     const toolChoice = turnPlan.tool_choice || 'auto';
@@ -480,12 +536,12 @@ async function sendMessage() {
     // use history-only build (same as subsequent agentic iterations).
     const usedPreTools = actionCount > 0;
 
-    // Agentic loop: model may request tool calls up to ACTION_HARD_CAP times
-    while (actionCount <= ACTION_HARD_CAP) {
+    // Agentic loop: model may request tool calls up to maxActions times
+    while (actionCount <= maxActions) {
       // On first turn without pre-tools, buildMessages includes user text;
       // after pre-tools or subsequent turns, history already has observations.
 
-      const resp = await browser.runtime.sendMessage({
+      const resp = await sendToBackground({
         action: 'chat',
         messages:
           actionCount === 0 && !usedPreTools
@@ -517,7 +573,7 @@ async function sendMessage() {
         break;
       }
 
-      if (!toolCall || actionCount >= ACTION_HARD_CAP) {
+      if (!toolCall || actionCount >= maxActions) {
         // Plain response — display and end loop
         const displayText = toolCall
           ? assistantText.replace(/```json[\s\S]*?```/, '').trim() || assistantText
@@ -525,7 +581,7 @@ async function sendMessage() {
         if (displayText) addMsg('assistant', displayText);
         else if (!toolCall) addMsg('assistant', assistantText || '(empty response)');
         history.push({ role: 'assistant', content: assistantText || JSON.stringify(toolCall || {}) });
-        if (actionCount >= ACTION_HARD_CAP) addNote('⚠️ Action limit reached for this turn.');
+        if (actionCount >= maxActions) addNote('⚠️ Action limit reached for this turn.');
         break;
       }
 
@@ -554,9 +610,41 @@ async function sendMessage() {
         break;
       }
 
+      // Loop guard: identical tool+args repeated back-to-back is the real "stuck"
+      // signal — a legitimate long task looks like many DISTINCT calls, so this
+      // never penalizes real multi-step progress, only true repetition (2026-09-06).
+      const guard = checkRepeatGuard(toolCall, lastCallSignature, repeatCount);
+      lastCallSignature = guard.signature;
+      repeatCount = guard.repeatCount;
+
+      if (guard.status === 'hook') {
+        // First strike: don't execute again — tell the model plainly and give it
+        // one chance to change course before actually stopping the turn.
+        history.push({
+          role: 'assistant',
+          content: assistantText || `[called ${toolCall.tool}]`,
+        });
+        history.push({
+          role: 'user',
+          content: `[Host note] That exact action (${toolCall.tool} with the same arguments) was just attempted ${REPEAT_HOOK_THRESHOLD} times in a row with no change. Stop repeating it — try a different tool, different arguments, re-scan the page with list_interactive, or ask the user for guidance.`,
+        });
+        addNote(`⚠️ Repeated the same action ${REPEAT_HOOK_THRESHOLD}x — nudged the model to try something else.`);
+        addThinking();
+        continue;
+      }
+
+      if (guard.status === 'stop') {
+        addNote(`⚠️ Still repeating the same action (${toolCall.tool}) after a warning — stopping this turn.`);
+        history.push({
+          role: 'assistant',
+          content: assistantText || `[called ${toolCall.tool}]`,
+        });
+        break;
+      }
+
       // Execute via existing pageAction flow (registry-gated)
       actionCount++;
-      const actionResult = await browser.runtime.sendMessage({
+      const actionResult = await sendToBackground({
         action: 'pageAction',
         tool: toolCall.tool,
         args: toolCall.args || {}

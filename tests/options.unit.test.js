@@ -162,6 +162,38 @@ if (jsdom) {
     assert.equal(autoOptimize.type, 'checkbox', 'autoOptimize should be a checkbox');
   });
 
+  // 2026-09-06: max actions per turn replaced the flat 8-action hard cap that was
+  // cutting off legitimate multi-step tasks — settable so it doesn't need a code
+  // change every time a model's real needs shift.
+
+  test('options page renders max actions per turn defaulting to 40', () => {
+    const dom = makeOptionsDOM();
+    const input = dom.window.document.getElementById('maxActionsPerTurn');
+    assert.ok(input, 'should have maxActionsPerTurn input field');
+    assert.equal(input.value, '40', 'should default to 40');
+  });
+
+  test('changing max actions per turn saves it via saveBehaviour', async () => {
+    const dom = makeOptionsDOM();
+    const saved = [];
+    const browserMock = makeOptionsBrowserMock();
+    browserMock.runtime.sendMessage = async (msg) => {
+      if (msg.action === 'saveSettings') { saved.push(msg.settings); return { success: true }; }
+      if (msg.action === 'getSettings') return { _provider: null };
+      if (msg.action === 'getOAuthStatus') return { google: false };
+      return {};
+    };
+    loadOptionsInDOM(dom, browserMock);
+
+    const input = dom.window.document.getElementById('maxActionsPerTurn');
+    input.value = '60';
+    input.dispatchEvent(new dom.window.Event('change'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.ok(saved.length > 0, 'saveSettings should have been called');
+    assert.equal(saved[saved.length - 1].maxActionsPerTurn, 60);
+  });
+
   test('options page behaviour section uses CSS classes not inline styles', () => {
     const htmlText = fs.readFileSync(path.join(__dirname, '..', 'options.html'), 'utf8');
     // Find the behaviour section and verify it uses .behaviour-card-body class
@@ -193,6 +225,27 @@ if (jsdom) {
     const idleInput = dom.window.document.getElementById('idleMinutes');
     // The input should have inline-input class to limit width
     assert.ok(idleInput.classList.contains('inline-input'), 'idle input should have inline-input class for max-width');
+  });
+
+  test('permissions section renders an Open Extension Permissions button', () => {
+    const dom = makeOptionsDOM();
+    const btn = dom.window.document.getElementById('openAddonPermsBtn');
+    assert.ok(btn, 'should render the openAddonPermsBtn button');
+    assert.equal(btn.textContent.trim(), 'Open Extension Permissions');
+  });
+
+  test('Open Extension Permissions button opens about:addons', async () => {
+    const dom = makeOptionsDOM();
+    const created = [];
+    const browserMock = makeOptionsBrowserMock();
+    browserMock.tabs.create = async (opts) => { created.push(opts); };
+    loadOptionsInDOM(dom, browserMock);
+
+    dom.window.document.getElementById('openAddonPermsBtn').click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.equal(created.length, 1, 'tabs.create should be called once');
+    assert.equal(created[0].url, 'about:addons');
   });
 
   test('options page renders all behaviour-related UI controls', () => {
@@ -279,6 +332,59 @@ if (jsdom) {
     const msgEl = dom.window.document.getElementById('msg-openrouter');
     assert.ok(msgEl.className.includes('ok'), 'msg-openrouter should carry the ok class on success');
     assert.ok(msgEl.textContent.length > 0, 'success message should not be empty');
+  });
+
+  // ── Test: badge/message state separation (2026-09-05 regression) ────────────
+  // The top-right card-status badge means "this is the selected provider" (set only
+  // by selectProvider()/init) — a failed or successful Test Connection must never
+  // touch it, or "selected, untested" and "selected, last test failed" collapse into
+  // the same badge with no way to tell them apart.
+
+  test('a failed Test Connection does not overwrite the "selected provider" badge', async () => {
+    const dom = makeOptionsDOM();
+    const browserMock = makeOptionsBrowserMock();
+    loadOptionsInDOM(dom, browserMock);
+
+    // Mark openrouter as the selected provider, the way init/selectProvider() would.
+    const statusEl = dom.window.document.getElementById('status-openrouter');
+    statusEl.textContent = '✓ Active';
+    statusEl.className = 'card-status connected';
+
+    dom.window.fetch = async () => ({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      json: async () => ({ error: { message: 'No auth credentials found' } })
+    });
+    dom.window.document.getElementById('key-openrouter').value = 'bad-key';
+
+    await dom.window.testConnection('openrouter');
+
+    assert.equal(statusEl.textContent, '✓ Active', 'badge should still say Active after a failed test');
+    assert.ok(statusEl.className.includes('connected'), 'badge should keep its connected styling');
+
+    const msgEl = dom.window.document.getElementById('msg-openrouter');
+    assert.ok(msgEl.textContent.includes('No auth credentials found'), 'the failure detail belongs in card-msg instead');
+  });
+
+  test('a successful Test Connection does not touch the "selected provider" badge either', async () => {
+    const dom = makeOptionsDOM();
+    const browserMock = makeOptionsBrowserMock();
+    loadOptionsInDOM(dom, browserMock);
+
+    // openrouter is NOT the selected provider here — badge starts empty.
+    const statusEl = dom.window.document.getElementById('status-openrouter');
+    assert.equal(statusEl.textContent, '', 'sanity: badge starts empty when not selected');
+
+    dom.window.fetch = async () => ({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'pong' } }] })
+    });
+    dom.window.document.getElementById('key-openrouter').value = 'sk-or-test';
+
+    await dom.window.testConnection('openrouter');
+
+    assert.equal(statusEl.textContent, '', 'a successful test on a non-selected provider must not mark it Active');
   });
 
 } else {

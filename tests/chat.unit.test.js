@@ -80,6 +80,112 @@ test('chat returns model content on success (OpenRouter path)', async () => {
   assert.equal(resp.error, undefined);
 });
 
+test('chat retries once and succeeds when the first completion is empty', async () => {
+  const { browser } = installBrowserMock({
+    local: {
+      settings: {
+        _provider: 'openrouter',
+        apiEndpoint: 'https://openrouter.ai/api',
+        apiKey: 'sk-or-test',
+        model: 'z-ai/glm-5.3-flash'
+      }
+    }
+  });
+
+  let calls = 0;
+  const mockFetch = makeFetch({
+    '/v1/chat/completions': () => {
+      calls += 1;
+      if (calls === 1) {
+        // Empty completion — no content, no tool call (observed GLM Flash quirk).
+        return makeJsonResponse({ choices: [{ message: {} }] });
+      }
+      return makeJsonResponse({ choices: [{ message: { content: 'Second try worked.' } }] });
+    }
+  });
+
+  const ctx = loadBackground({ browser, fetch: mockFetch });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'chat',
+    messages: [{ role: 'user', content: 'hello?' }]
+  });
+
+  assert.equal(calls, 2, 'should retry exactly once');
+  assert.equal(resp.content, 'Second try worked.');
+  assert.equal(resp.error, undefined);
+});
+
+test('chat surfaces Empty response from model when both attempts come back empty', async () => {
+  const { browser } = installBrowserMock({
+    local: {
+      settings: {
+        _provider: 'openrouter',
+        apiEndpoint: 'https://openrouter.ai/api',
+        apiKey: 'sk-or-test',
+        model: 'z-ai/glm-5.3-flash'
+      }
+    }
+  });
+
+  let calls = 0;
+  const mockFetch = makeFetch({
+    '/v1/chat/completions': () => {
+      calls += 1;
+      return makeJsonResponse({ choices: [{ message: {} }] });
+    }
+  });
+
+  const ctx = loadBackground({ browser, fetch: mockFetch });
+  await ctx._ready;
+
+  const resp = await sendMessage(browser, {
+    action: 'chat',
+    messages: [{ role: 'user', content: 'hello?' }]
+  });
+
+  assert.equal(calls, 2, 'should have retried once before giving up');
+  assert.equal(resp.error, 'Empty response from model');
+});
+
+// 2026-09-06: API_FAIL was documented in OBSERVABILITY.md but never actually
+// emitted anywhere — a chat/tool failure left zero trace in console or in the
+// waldoTabsEvents storage ring, so "what happened" was unanswerable after the fact.
+
+test('chat failure emits an API_FAIL event with provider/model context', async () => {
+  const { browser } = installBrowserMock({
+    local: {
+      settings: {
+        _provider: 'openrouter',
+        apiEndpoint: 'https://openrouter.ai/api',
+        apiKey: 'sk-or-test',
+        model: 'z-ai/glm-5.3-flash'
+      }
+    }
+  });
+
+  const mockFetch = makeFetch({
+    '/v1/chat/completions': () => { throw new Error('boom'); }
+  });
+
+  const ctx = loadBackground({ browser, fetch: mockFetch });
+  await ctx._ready;
+
+  await sendMessage(browser, {
+    action: 'chat',
+    messages: [{ role: 'user', content: 'hello?' }]
+  });
+
+  const stored = await browser.storage.local.get('waldoTabsEvents');
+  const events = stored.waldoTabsEvents || [];
+  const apiFail = events.find((e) => e.event_code === 'API_FAIL' && e.job === 'chat');
+  assert.ok(apiFail, 'should have logged an API_FAIL event for the chat failure');
+  assert.equal(apiFail.provider, 'openrouter');
+  assert.equal(apiFail.model, 'z-ai/glm-5.3-flash');
+  assert.match(apiFail.message, /boom/);
+});
+
 test('chat returns error when API fetch throws a network error', async () => {
   const { browser } = installBrowserMock({
     local: {

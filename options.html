@@ -463,6 +463,40 @@
       </div>
     </div>
 
+    <!-- ── Agent Behaviour ── -->
+    <div class="section">
+      <div class="section-title">🤖 Agent Behaviour</div>
+      <div class="provider-card">
+        <div class="behaviour-card-body">
+          <div class="form-row">
+            <label>Max actions per turn</label>
+            <input type="text" id="maxActionsPerTurn" value="40" class="inline-input">
+          </div>
+          <p class="page-header-note">
+            A cost/runaway-loop backstop, not a normal-task limit — legitimate multi-step
+            work can genuinely need 20-40+ distinct tool calls. A stuck agent repeating the
+            exact same action gets caught separately and warned before this ever kicks in.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Permissions ── -->
+    <div class="section">
+      <div class="section-title">🔐 Permissions</div>
+      <div class="provider-card">
+        <div class="behaviour-card-body">
+          <p class="page-header-note">
+            "Missing host permission" errors almost always mean the tab you were on
+            can't be scripted at all (a <code>moz-extension://</code> settings page,
+            an <code>about:</code> page, the PDF viewer) — no toggle fixes that. If it
+            happens on a real website too, check the extension's permissions below.
+          </p>
+          <button class="btn" type="button" id="openAddonPermsBtn">Open Extension Permissions</button>
+        </div>
+      </div>
+    </div>
+
     <div id="globalStatus"></div>
   </div>
   <script src="lib/observability.js"></script>

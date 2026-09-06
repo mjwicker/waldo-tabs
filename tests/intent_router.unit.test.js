@@ -13,6 +13,7 @@ const {
   isChitchat,
   isActIntent,
   isPageGrounded,
+  isNudge,
 } = require(path.join(root, 'lib', 'tools', 'intent_router.js'));
 
 // ── planTurn: page-grounded → must_run read_content ───────────────────────────
@@ -193,4 +194,43 @@ test('chitchat produces zero pageAction schedule', () => {
   }));
   assert.equal(pageActions.length, 0);
   assert.equal(plan.tool_choice, 'none');
+});
+
+// ── Mid-task nudges force a real tool call (2026-09-05 dogfood regression) ─────
+// Bug: the model narrated actions ("Clicking it now:") without ever emitting the
+// tool call, and a bare "ok"/"yeah"/"perfect" reply either got tool_choice 'none'
+// (chitchat gate) or 'auto' (model free to just chat past it) — both let the agent
+// stall silently until the human manually nudged it again.
+
+test('a bare "ok" with no prior tool call is still plain chitchat (tool_choice none)', () => {
+  const plan = planTurn('ok', { midTask: false });
+  assert.equal(plan.tool_choice, 'none');
+  assert.equal(plan.intent, 'chitchat');
+});
+
+test('a bare "ok" mid-task forces tool_choice required instead of ending the topic', () => {
+  const plan = planTurn('ok', { midTask: true });
+  assert.equal(plan.tool_choice, 'required');
+  assert.equal(plan.intent, 'continue');
+});
+
+test('"perfect" mid-task forces tool_choice required', () => {
+  const plan = planTurn('perfect', { midTask: true });
+  assert.equal(plan.tool_choice, 'required');
+});
+
+test('"yeah" mid-task forces tool_choice required', () => {
+  const plan = planTurn('yeah', { midTask: true });
+  assert.equal(plan.tool_choice, 'required');
+});
+
+test('nudge phrases ("did you try yet", "go ahead") force required even without explicit midTask', () => {
+  assert.equal(planTurn('did you try yet').tool_choice, 'required');
+  assert.equal(planTurn('go ahead').tool_choice, 'required');
+  assert.equal(planTurn('scan again').tool_choice, 'required');
+});
+
+test('isNudge only matches known continuation phrases, not arbitrary text', () => {
+  assert.equal(isNudge('go ahead'), true);
+  assert.equal(isNudge('go ahead and read the whole article please'), false);
 });

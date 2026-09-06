@@ -141,6 +141,7 @@ async function loadSettings() {
 
   document.getElementById('idleMinutes').value = currentSettings.idleMinutes || 30;
   document.getElementById('autoOptimize').checked = currentSettings.autoOptimize || false;
+  document.getElementById('maxActionsPerTurn').value = currentSettings.maxActionsPerTurn || 40;
 
   // Mark active provider card
   if (p) {
@@ -209,6 +210,7 @@ async function selectProvider(providerId) {
                 : document.getElementById(`model-${providerId}`)?.value.trim() || '',
     idleMinutes:  parseInt(document.getElementById('idleMinutes').value) || 30,
     autoOptimize: document.getElementById('autoOptimize').checked,
+    maxActionsPerTurn: parseInt(document.getElementById('maxActionsPerTurn').value) || 40,
   };
 
   await browser.runtime.sendMessage({ action: 'saveSettings', settings });
@@ -282,21 +284,23 @@ async function testConnection(providerId) {
         max_tokens: 5
       })
     });
+    // The top-right card-status badge is reserved for "is this the selected provider"
+    // (set by selectProvider() / init only) — a test result must never overwrite it,
+    // or there's no way to tell "selected, untested" from "selected, last test failed"
+    // apart. Test results live entirely in the inline card-msg next to the buttons
+    // that triggered them (2026-09-05 regression: the two states were sharing one badge).
     if (resp.ok) {
-      setCardStatus(providerId, '✓ Connected', 'connected');
       setCardMsg(providerId, '✅ Connected.', 'ok');
       setGlobal(`✅ ${providerId} connected.`, 'ok');
     } else {
       const err = await resp.json().catch(() => ({}));
       const msg = err.error?.message || `HTTP ${resp.status} ${resp.statusText}`;
-      setCardStatus(providerId, '✗ Error', 'error');
       setCardMsg(providerId, `❌ ${msg}`, 'err');
       setGlobal(`❌ ${providerId}: ${msg}`, 'err');
     }
   } catch (err) {
     // Network-level failure (DNS, offline, blocked request) — the browser gives no more
     // detail than this for security reasons, but at least say so instead of just "Failed".
-    setCardStatus(providerId, '✗ Failed', 'error');
     setCardMsg(providerId, `❌ Request failed: ${err.message}. Check the endpoint URL and your network connection.`, 'err');
     setGlobal(`❌ ${providerId}: ${err.message}`, 'err');
   }
@@ -351,6 +355,16 @@ function updatePullNow(installedModels) {
     pullSection.classList.add('hidden');
   }
 }
+
+// ─── Open extension permissions (about:addons) ─────────────────────────────────
+// No stable WebExtension API exists to deep-link into an addon's own Permissions
+// sub-tab or to toggle "Run on file URLs" programmatically, so this opens the
+// general Extensions list and leaves the last click (find WaldoTabs, open its
+// Permissions tab) to the user.
+
+document.getElementById('openAddonPermsBtn')?.addEventListener('click', () => {
+  browser.tabs.create({ url: 'about:addons' });
+});
 
 // ─── Open Ollama (deep-link) ──────────────────────────────────────────────────
 
@@ -431,6 +445,7 @@ async function saveBehaviour() {
     ...currentSettings,
     idleMinutes:  parseInt(document.getElementById('idleMinutes').value) || 30,
     autoOptimize: document.getElementById('autoOptimize').checked,
+    maxActionsPerTurn: parseInt(document.getElementById('maxActionsPerTurn').value) || 40,
   };
   await browser.runtime.sendMessage({ action: 'saveSettings', settings });
   currentSettings = settings;
@@ -438,6 +453,7 @@ async function saveBehaviour() {
 
 document.getElementById('idleMinutes').addEventListener('change', saveBehaviour);
 document.getElementById('autoOptimize').addEventListener('change', saveBehaviour);
+document.getElementById('maxActionsPerTurn').addEventListener('change', saveBehaviour);
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 
