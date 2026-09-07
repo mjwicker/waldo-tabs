@@ -15,6 +15,14 @@ if (typeof WaldoTabsLogger === 'undefined') {
 
 const logger = new WaldoTabsLogger('options');
 
+// Show the running build's version so a dogfood session can confirm which
+// build is actually loaded, without going through about:addons.
+const versionTagEl = document.getElementById('versionTag');
+if (versionTagEl) {
+  const manifestVersion = browser.runtime.getManifest().version;
+  versionTagEl.textContent = `v${manifestVersion}`;
+}
+
 const PROVIDERS = {
   openrouter: { endpoint: 'https://openrouter.ai/api', authMethod: 'apikey' },
   ollama:     { endpoint: 'http://localhost:11434',     authMethod: 'local'  },

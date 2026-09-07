@@ -26,6 +26,7 @@ if (jsdom) {
   function makeOptionsBrowserMock(settings = {}) {
     return {
       runtime: {
+        getManifest: () => ({ version: settings.manifestVersion || '0.0.0-test' }),
         sendMessage: async (msg) => {
           if (msg.action === 'getSettings') {
             return {
@@ -192,6 +193,16 @@ if (jsdom) {
 
     assert.ok(saved.length > 0, 'saveSettings should have been called');
     assert.equal(saved[saved.length - 1].maxActionsPerTurn, 60);
+  });
+
+  test('options page shows the running manifest version next to the settings title', () => {
+    const dom = makeOptionsDOM();
+    const browserMock = makeOptionsBrowserMock({ manifestVersion: '9.9.9' });
+    loadOptionsInDOM(dom, browserMock);
+
+    const versionTag = dom.window.document.getElementById('versionTag');
+    assert.ok(versionTag, 'should have a versionTag element in the page header');
+    assert.equal(versionTag.textContent, 'v9.9.9', 'should render the manifest version, not a hardcoded one');
   });
 
   test('options page behaviour section uses CSS classes not inline styles', () => {
