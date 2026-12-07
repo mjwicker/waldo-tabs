@@ -209,3 +209,21 @@ test('manifest loads registry before background.js', () => {
   assert.ok(iReg >= 0, 'lib/tools/registry.js in background.scripts');
   assert.ok(iBg > iReg, 'registry.js must load before background.js');
 });
+
+// ─── T-TABS-AR-1: registry is the only tool list ──────────────────────────────
+test('sidebar.js keeps no second tool list: no hard-coded registry tool ids as catalog entries', () => {
+  const src = fs.readFileSync(path.join(root, 'sidebar.js'), 'utf8');
+  for (const id of EXPECTED_IDS) {
+    assert.ok(
+      !new RegExp(`\\{\\s*id:\\s*'${id}'`).test(src),
+      `sidebar.js must not define a catalog entry for ${id}; use lib/tools/registry.js`
+    );
+  }
+});
+
+test('sidebar.html loads registry.js before sidebar.js', () => {
+  const html = fs.readFileSync(path.join(root, 'sidebar.html'), 'utf8');
+  const reg = html.indexOf('lib/tools/registry.js');
+  const side = html.indexOf('src="sidebar.js"');
+  assert.ok(reg > 0 && side > reg, 'registry.js must load before sidebar.js');
+});

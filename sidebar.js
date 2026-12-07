@@ -132,14 +132,10 @@ async function refreshToolCatalog() {
     logger.warn('refreshToolCatalog failed', err);
   }
   // Offline / handler-missing fallback: known non-vision tools only (no screenshot)
-  const fallback = [
-    { id: 'list_interactive', description: 'List visible interactive elements on the current page.' },
-    { id: 'read_content', description: 'Read the main readable text of the current page.' },
-    { id: 'inspect_tab', description: 'Inspect current tab (title, URL, capped readable text). Same as read_content.' },
-    { id: 'click', description: 'Click an interactive element by index.', parameters: { properties: { index: { type: 'integer' } } } },
-    { id: 'fill', description: 'Fill an input by index.', parameters: { properties: { index: { type: 'integer' }, value: { type: 'string' } } } },
-    { id: 'scroll', description: 'Scroll the page.', parameters: { properties: { direction: { type: 'string' }, pixels: { type: 'integer' } } } },
-  ];
+  // Single source: lib/tools/registry.js (T-TABS-AR-1). No second tool list here.
+  const fallback = typeof allTools === 'function'
+    ? allTools().filter((t) => !(t.tags || []).includes('vision'))
+    : [];
   toolCatalogCache = {
     tools: fallback,
     promptSection: formatLocalCatalogSection(fallback),
