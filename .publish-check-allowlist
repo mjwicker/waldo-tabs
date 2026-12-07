@@ -1,0 +1,2 @@
+# Unit-test fixtures only. The apiKey value in these lines is an obvious dummy ('test-key-not-real'), not a credential.
+tests/sidebar.unit.test.js assignment_secret Dummy unit-test apiKey fixture ('test-key-not-real'), not a real credential.
