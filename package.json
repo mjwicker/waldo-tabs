@@ -1,13 +1,26 @@
 {
   "name": "waldo-tabs",
-  "version": "0.3.4",
+  "version": "0.3.11",
   "private": true,
   "description": "Agentic tab conductor — resource tracking, hibernation, AI automation",
   "scripts": {
     "lint": "web-ext lint --self-hosted",
+    "build": "web-ext build --overwrite-dest",
     "test": "node --test tests/*.test.js",
     "test:e2e": "node --test tests/e2e/*.test.js",
     "test:watch": "node --test --watch tests/*.test.js"
+  },
+  "webExt": {
+    "ignoreFiles": [
+      "node_modules/**",
+      "tests/**",
+      "sprint_cycles/**",
+      "waldotabs_data/**",
+      "web-ext-artifacts/**",
+      "package-lock.json",
+      "CLAUDE.md",
+      "OBSERVABILITY.md"
+    ]
   },
   "devDependencies": {
     "geckodriver": "^4.0.0",
