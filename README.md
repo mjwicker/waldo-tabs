@@ -5,7 +5,7 @@
 Built for research sessions on machines that run out of RAM. It works with a local model (Ollama or any OpenAI-compatible server) or with a cloud provider you configure. Nothing is sent anywhere unless you set that up.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.3.13-purple)](#)
+[![Version](https://img.shields.io/badge/Version-0.3.14-purple)](#)
 
 ## Screenshots
 
@@ -19,7 +19,7 @@ Captured from a headless Firefox 160 session with the extension loaded (no AI pr
 
 ## Status
 
-Current version is **v0.3.13** (December 2026).
+Current version is **v0.3.14** (December 2026).
 
 **What works today (in the local tree):**
 
