@@ -281,6 +281,17 @@ async function testConnection(providerId) {
         messages: [{ role: 'user', content: 'ping' }],
         max_tokens: 5
       })
+  // T-TABS-AR-2: Test Connection also refreshes the OpenRouter /models cache that
+  // feeds ModelProfile (modalities, native_tools, context length). Best-effort:
+  // a failed refresh must never change the connection-test result.
+  if (providerId === 'openrouter') {
+    try {
+      await browser.runtime.sendMessage({ action: 'refreshOpenRouterModels' });
+    } catch (err) {
+      logger.warn('testConnection: OpenRouter models cache refresh failed', err);
+    }
+  }
+
     });
     if (resp.ok) {
       setCardStatus(providerId, '✓ Connected', 'connected');
