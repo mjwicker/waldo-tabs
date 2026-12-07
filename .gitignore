@@ -8,3 +8,6 @@ dist/
 web-ext-config.js
 waldotabs_data/
 package-lock.json
+# Dispatch cycle reports (kept on disk, never published)
+sprint_cycles/
+CLAUDE.md

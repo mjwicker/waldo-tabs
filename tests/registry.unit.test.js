@@ -209,3 +209,10 @@ test('manifest loads registry before background.js', () => {
   assert.ok(iReg >= 0, 'lib/tools/registry.js in background.scripts');
   assert.ok(iBg > iReg, 'registry.js must load before background.js');
 });
+
+test('sidebar.html loads registry.js before sidebar.js', () => {
+  const html = fs.readFileSync(path.join(root, 'sidebar.html'), 'utf8');
+  const reg = html.indexOf('lib/tools/registry.js');
+  const side = html.indexOf('src="sidebar.js"');
+  assert.ok(reg > 0 && side > reg, 'registry.js must load before sidebar.js');
+});

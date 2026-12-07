@@ -2,9 +2,9 @@
 
 How to watch the extension plant — console logs, storage events, Node test logs.
 
-Ops traffic stays **in-project**. `Wiki/log.md` is for agent/dev work only.
+Ops traffic stays **in-project**. The maintainer's private activity log (not in this repo) is for agent/dev work only.
 
-See: `Wiki/concepts/logging-and-observability.md`.
+See: the maintainer's private notes on logging and observability (not in this repo).
 
 ---
 
@@ -16,7 +16,7 @@ See: `Wiki/concepts/logging-and-observability.md`.
 | **Events spine (browser)** | `browser.storage.local` key `waldoTabsEvents` | Ring buffer (last ~200 JSON events) |
 | **Events spine (Node)** | `waldotabs_data/logs/events.jsonl` | Tests / Node helpers only (gitignored) |
 | **Domain state** | `browser.storage.local` (`tabCache`, settings) | Product data — not the ops bus |
-| **Wiki** | `Wiki/log.md` | Agent/dev only |
+| **Maintainer log** | private notes (not in this repo) | Agent/dev only |
 
 ---
 

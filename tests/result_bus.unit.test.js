@@ -253,3 +253,46 @@ test('act tool still on approval_required path (flag true)', () => {
     assert.equal(getTool(id).side_effect, 'act');
   }
 });
+
+// ── T-TABS-AR-6 Cycle 30: dual-projection size contract + approval decisions ──
+// Extends the cases above: the user line must be strictly shorter than the
+// model message for every tool class, and approval decisions are exact booleans.
+
+test('user-visible line is shorter than the model message for read and act tools', () => {
+  const big = 'Page: Long Doc — https://example.com/doc\n\n' + 'observation body text '.repeat(150);
+  for (const id of ['read_content', 'inspect_tab', 'inspect_tab_screenshot', 'list_interactive']) {
+    const out = dispatchToolResult(id, { observation: big });
+    assert.equal(out.modelMessage, big, `${id}: model keeps the full observation under the cap`);
+    assert.ok(out.userVisible.length < 200, `${id}: user line short, got ${out.userVisible.length}`);
+    assert.ok(out.userVisible.length < out.modelMessage.length / 10, `${id}: user line far shorter than model message`);
+    assert.ok(!out.userVisible.includes('observation body text observation body text'), `${id}: no body in user line`);
+  }
+  const longAct = 'Clicked [3]: ' + 'x'.repeat(2000);
+  const click = dispatchToolResult('click', { observation: longAct });
+  assert.equal(click.modelMessage, longAct);
+  assert.ok(click.userVisible.length < 80, `click user line short, got ${click.userVisible.length}`);
+});
+
+test('dispatchToolResult on an unregistered tool still yields a short user line', () => {
+  const out = dispatchToolResult('delete_everything', { observation: 'z'.repeat(5000) });
+  assert.equal(out.modelMessage.length, 5000);
+  assert.ok(out.userVisible.length < 150, `got ${out.userVisible.length}`);
+  assert.ok(out.userVisible.startsWith('↳ delete_everything'));
+});
+
+test('approval decisions are exact: read/inspect false, click/fill true, unknown true', () => {
+  for (const id of ['read_content', 'inspect_tab', 'inspect_tab_screenshot', 'list_interactive']) {
+    assert.strictEqual(requiresApproval(id), false, `${id} runs without a card`);
+    assert.strictEqual(canSoftAutoRun(id), true, `${id} may soft-auto-run`);
+  }
+  for (const id of ['click', 'fill']) {
+    assert.strictEqual(requiresApproval(id), true, `${id} is hard-approve`);
+    assert.strictEqual(canSoftAutoRun(id), false, `${id} must never soft-auto-run`);
+    assert.strictEqual(getTool(id).approval_required, true);
+  }
+  // Unknown or malformed ids must not slip through as allowed
+  for (const id of ['delete_everything', 'Click', 'read_content ', '', null, undefined, 42]) {
+    assert.strictEqual(requiresApproval(id), true, `${String(id)} must require approval`);
+    assert.strictEqual(canSoftAutoRun(id), false, `${String(id)} must not soft-auto-run`);
+  }
+});

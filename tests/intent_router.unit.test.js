@@ -234,3 +234,68 @@ test('isNudge only matches known continuation phrases, not arbitrary text', () =
   assert.equal(isNudge('go ahead'), true);
   assert.equal(isNudge('go ahead and read the whole article please'), false);
 });
+
+// ── Catalog slice (T-TABS-AR-5): planTurn returns the tools relevant to the turn ──
+// The slice is cut from the registry by default, or from state.catalog when the
+// sidebar passes its profile-gated list.
+
+const { allTools } = require(path.join(root, 'lib', 'tools', 'registry.js'));
+
+test('read-the-page request: must_run is exactly [read_content] and the slice holds only read tools', () => {
+  const plan = planTurn('please read the page', {});
+  assert.deepEqual(plan.must_run, ['read_content']);
+  assert.equal(plan.intent, 'page');
+  assert.deepEqual(plan.catalog, ['list_interactive', 'read_content', 'inspect_tab', 'inspect_tab_screenshot']);
+  for (const id of ['click', 'fill', 'scroll']) {
+    assert.equal(plan.catalog.includes(id), false, `${id} must not be in a read-only slice`);
+  }
+});
+
+test('plain chat ("hello"): no must_run, tool_choice none, empty catalog slice', () => {
+  const plan = planTurn('hello', {});
+  assert.deepEqual(plan.must_run, []);
+  assert.equal(plan.tool_choice, 'none');
+  assert.deepEqual(plan.catalog, []);
+});
+
+test('general question: no must_run, tool_choice auto, slice is the whole registry', () => {
+  const plan = planTurn('what is a monad', {});
+  assert.deepEqual(plan.must_run, []);
+  assert.equal(plan.tool_choice, 'auto');
+  assert.deepEqual(plan.catalog, allTools().map((t) => t.id));
+});
+
+test('act request is not auto-run: must_run stays empty, act tools are only offered in the slice', () => {
+  const plan = planTurn('click the login button', {});
+  assert.deepEqual(plan.must_run, []);
+  assert.equal(plan.intent, 'act');
+  assert.deepEqual(plan.catalog, ['list_interactive', 'click', 'fill', 'scroll']);
+  // No tool in must_run may need approval (T-TABS-AR-6 still gates act tools).
+  const needsApproval = allTools().filter((t) => t.approval_required).map((t) => t.id);
+  assert.equal(plan.must_run.some((id) => needsApproval.includes(id)), false);
+});
+
+test('read-then-act request: must_run is read-only and stays inside the act slice', () => {
+  const plan = planTurn('read the page and click submit form', {});
+  assert.deepEqual(plan.must_run, ['read_content']);
+  assert.equal(plan.intent, 'act');
+  assert.deepEqual(plan.catalog, ['list_interactive', 'read_content', 'click', 'fill', 'scroll']);
+});
+
+test('state.catalog (profile-gated list) bounds the slice: text-only profile never sees a vision tool', () => {
+  const textOnly = allTools().filter((t) => !t.tags.includes('vision'));
+  const plan = planTurn('summarize this page', { catalog: textOnly });
+  assert.deepEqual(plan.catalog, ['list_interactive', 'read_content', 'inspect_tab']);
+  assert.equal(plan.catalog.includes('inspect_tab_screenshot'), false);
+});
+
+test('empty state.catalog yields an empty slice rather than falling back to the registry', () => {
+  const plan = planTurn('what is a monad', { catalog: [] });
+  assert.deepEqual(plan.catalog, []);
+});
+
+test('mid-task nudge keeps tool_choice required and offers the whole catalog', () => {
+  const plan = planTurn('go ahead', { midTask: true });
+  assert.equal(plan.tool_choice, 'required');
+  assert.deepEqual(plan.catalog, allTools().map((t) => t.id));
+});

@@ -200,6 +200,18 @@ test('stripImagePartsFromContent drops image and input_image types', () => {
   assert.equal(out, 'hi');
 });
 
+test('shapeMessagesForProfile strips file parts for text-only, keeps them as-is for vision', () => {
+  const parts = [
+    { type: 'text', text: 'summarize' },
+    { type: 'file', file: { filename: 'a.pdf', file_data: 'data:application/pdf;base64,AAA' } },
+    { type: 'input_file', file_id: 'f1' },
+  ];
+  const textOut = shapeMessagesForProfile([{ role: 'user', content: parts }], TEXT_ONLY_PROFILE);
+  assert.equal(textOut[0].content, 'summarize');
+  const visOut = shapeMessagesForProfile([{ role: 'user', content: parts }], VISION_PROFILE);
+  assert.equal(visOut[0].content.length, 3);
+});
+
 test('shapeMessagesForProfile leaves plain string content alone', () => {
   const messages = [{ role: 'user', content: 'hello' }];
   const shaped = shapeMessagesForProfile(messages, TEXT_ONLY_PROFILE);

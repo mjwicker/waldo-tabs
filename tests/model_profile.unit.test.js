@@ -379,3 +379,16 @@ test('manifest loads model_profile.js after model_presets and before background'
   assert.ok(iPresets >= 0 && iProfile > iPresets, 'after model_presets');
   assert.ok(iBg > iProfile, 'before background.js');
 });
+
+// ── Test Connection refreshes the OpenRouter models cache ─────────────────────
+
+test('options.js testConnection sends refreshOpenRouterModels only for openrouter', () => {
+  const src = fs.readFileSync(path.join(root, 'options.js'), 'utf8');
+  const fn = src.slice(src.indexOf('async function testConnection'));
+  const guard = fn.indexOf("if (providerId === 'openrouter')");
+  const send = fn.indexOf("action: 'refreshOpenRouterModels'");
+  const probe = fn.indexOf('/v1/chat/completions');
+  assert.ok(guard > 0, 'openrouter guard present');
+  assert.ok(send > guard, 'refresh message sits inside the openrouter guard');
+  assert.ok(send < probe, 'refresh happens before the connectivity probe');
+});
