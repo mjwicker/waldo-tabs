@@ -109,15 +109,22 @@
     if (tool === 'fill') {
       const el = document.querySelector(`[data-waldo-idx="${args.index}"]`);
       if (!el) return { ok: false, observation: `Element [${args.index}] not found. Call list_interactive first.` };
+      const value = String(args.value ?? '');
       if (el.tagName === 'SELECT') {
-        el.value = args.value;
+        el.value = value;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
       } else {
         el.focus();
-        el.value = String(args.value ?? '');
+        // React-controlled inputs: a plain `.value=` is intercepted by React's value
+        // tracker and reverts on the next re-render. Use the native setter instead,
+        // then let React observe the change via the synthetic input/change events.
+        const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+        nativeSetter.call(el, value);
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
       }
-      return { ok: true, observation: `Filled [${args.index}] with value (${String(args.value ?? '').length} chars)` };
+      return { ok: true, observation: `Filled [${args.index}] with value (${value.length} chars)` };
     }
 
     if (tool === 'scroll') {
