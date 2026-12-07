@@ -1,6 +1,6 @@
 {
   "name": "waldo-tabs",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "private": true,
   "description": "Agentic tab conductor — resource tracking, hibernation, AI automation",
   "scripts": {
