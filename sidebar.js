@@ -218,8 +218,9 @@ function buildMessages(userText, catalogOverride) {
 }
 
 // ─── Tool-call parser ─────────────────────────────────────────────────────────
-// Fence fallback for Ollama / text-only (no native tool_calls). Native path
-// returns { tool, args } from background chat (T-TABS-AR-4).
+// Fence fallback for Ollama / text-only (no native tool_calls). The native path
+// (background.js parses tool_calls[] into { tool, args }) wins whenever present;
+// see resolveToolCallFromChatResponse (T-TABS-AR-4).
 
 function extractToolCall(text) {
   if (typeof extractFencedToolCall === 'function') {
@@ -239,18 +240,64 @@ function extractToolCall(text) {
 }
 
 /**
- * Prefer native toolCall from chat response; fall back to fenced JSON in content.
- * @param {{ toolCall?: object, toolCalls?: object[], content?: string }} resp
- * @returns {{ tool: string, args?: object }|null}
+ * True when `call` is a usable internal tool call: `{ tool: non-empty string, args?: object }`.
+ * @param {*} call
+ * @returns {boolean}
+ */
+function isUsableToolCall(call) {
+  return !!(
+    call &&
+    typeof call === 'object' &&
+    typeof call.tool === 'string' &&
+    call.tool.trim() !== '' &&
+    (call.args === undefined || (call.args && typeof call.args === 'object' && !Array.isArray(call.args)))
+  );
+}
+
+/**
+ * Pick the tool call for this model turn (T-TABS-AR-4, roadmap 2.A.7).
+ *
+ * Order: provider-native first, fenced JSON last.
+ *   1. `resp.toolCall`: background.js already parsed choices[0].message.tool_calls[].
+ *   2. `resp.toolCalls[]`: first usable entry (a malformed first entry does not hide a good one).
+ *   3. Raw OpenAI-compat `resp.tool_calls[]` or `resp.message.tool_calls[]`, parsed with
+ *      registry.js parseNativeToolCalls when a response arrives unflattened.
+ *   4. Fenced ```json {"tool": ...}``` in `resp.content`: the fallback for providers with no
+ *      native tool_calls (Ollama, text-only, Gemini path).
+ *
+ * The caller still runs every result through the T-TABS-AR-6 approval check, so a native
+ * click or fill gets the same Allow/Skip card as a fenced one.
+ *
+ * @param {{ toolCall?: object, toolCalls?: object[], tool_calls?: object[],
+ *           message?: { tool_calls?: object[] }, content?: string }} resp
+ * @returns {{ tool: string, args?: object, id?: string, source: 'native'|'fence' }|null}
  */
 function resolveToolCallFromChatResponse(resp) {
   if (!resp || typeof resp !== 'object') return null;
-  if (resp.toolCall && typeof resp.toolCall.tool === 'string') return resp.toolCall;
-  if (Array.isArray(resp.toolCalls) && resp.toolCalls.length) {
-    const first = resp.toolCalls[0];
-    if (first && typeof first.tool === 'string') return first;
+  const tagged = (call, source) => {
+    logger.debug(`resolveToolCall: ${call.tool} via ${source}`);
+    return { ...call, source };
+  };
+
+  if (isUsableToolCall(resp.toolCall)) return tagged(resp.toolCall, 'native');
+
+  if (Array.isArray(resp.toolCalls)) {
+    const first = resp.toolCalls.find(isUsableToolCall);
+    if (first) return tagged(first, 'native');
   }
-  return extractToolCall(resp.content || '');
+
+  const rawCalls = Array.isArray(resp.tool_calls)
+    ? resp.tool_calls
+    : resp.message && Array.isArray(resp.message.tool_calls)
+      ? resp.message.tool_calls
+      : null;
+  if (rawCalls && rawCalls.length && typeof parseNativeToolCalls === 'function') {
+    const parsed = parseNativeToolCalls({ tool_calls: rawCalls }).find(isUsableToolCall);
+    if (parsed) return tagged(parsed, 'native');
+  }
+
+  const fenced = extractToolCall(resp.content || '');
+  return isUsableToolCall(fenced) ? tagged(fenced, 'fence') : null;
 }
 
 // ─── Approval card ────────────────────────────────────────────────────────────
